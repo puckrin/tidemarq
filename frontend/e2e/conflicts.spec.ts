@@ -37,8 +37,17 @@ test.describe('Conflict queue', () => {
     const conflict = pending[0]
     await nav(page, /conflict/i)
 
-    // Click the table cell containing the rel_path to select the row
-    await page.locator('td.td-mono').filter({ hasText: conflict.rel_path }).click()
+    // Scope to a row in the PENDING table only. After resolution, a row with
+    // the same filename appears in "Recently Resolved", so a plain
+    // `td.td-mono:has-text(...)` match stays visible even though the pending
+    // row is gone. The `.badge.b-pending` strategy badge only renders in
+    // pending rows — ConflictCard uses a plain span in the resolved table.
+    const pendingRow = page.locator('tr')
+      .filter({ has: page.locator('td.td-mono', { hasText: conflict.rel_path }) })
+      .filter({ has: page.locator('.badge.b-pending') })
+
+    // Click the row's filename cell to select it (opens the resolution panel).
+    await pendingRow.locator('td.td-mono').click()
 
     // Resolution panel appears — skip gracefully if button not visible
     const keepBtn = page.getByRole('button', { name: /keep source/i })
@@ -48,9 +57,9 @@ test.describe('Conflict queue', () => {
     }
     await keepBtn.click()
 
-    // Row should disappear after resolution
-    await expect(
-      page.locator('td.td-mono').filter({ hasText: conflict.rel_path })
-    ).not.toBeVisible({ timeout: 5000 })
+    // The pending row (with its strategy badge) must disappear. The entry
+    // reappears in Recently Resolved; that's expected and not what we're
+    // checking here.
+    await expect(pendingRow).not.toBeVisible({ timeout: 5000 })
   })
 })
