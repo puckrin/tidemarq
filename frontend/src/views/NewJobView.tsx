@@ -72,7 +72,11 @@ function jobToForm(j: Job): FormState {
     full_checksum:      j.full_checksum,
     hash_algo:          (j.hash_algo ?? 'blake3') as 'sha256' | 'blake3',
     use_delta:          j.use_delta ?? false,
-    filters:            j.filters ?? EMPTY_FILTERS,
+    // The API omits `rules` when there are none (Go omitempty), e.g. a job
+    // with only "exclude hidden" set. Default it so the editor can render.
+    filters:            j.filters
+                          ? { exclude_hidden: j.filters.exclude_hidden ?? false, rules: j.filters.rules ?? [] }
+                          : EMPTY_FILTERS,
     quarantine_location: j.quarantine_location ?? 'destination',
   }
 }
