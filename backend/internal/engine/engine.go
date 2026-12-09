@@ -271,6 +271,17 @@ func (e *Engine) runBackup(ctx context.Context, cfg Config) (*Result, error) {
 func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 	srcFS, dstFS := resolveFS(cfg)
 
+	// Mirror mode deletes destination files that no longer exist on source.
+	// Those deletions must be recoverable (soft delete to quarantine), and
+	// the engine's quarantine implementation writes to a local
+	// .tidemarq-quarantine/ directory via the versions service. There is no
+	// equivalent for SFTP/SMB destinations yet, and the dest-only branch
+	// below would otherwise hard-delete the file. Refuse the job up front
+	// rather than irrecoverably deleting user data.
+	if _, isLocal := dstFS.(*mountfs.LocalFS); !isLocal {
+		return nil, fmt.Errorf("mirror mode is not supported against a non-local destination: soft-delete requires a local quarantine directory")
+	}
+
 	srcFiles, err := scanFS(ctx, srcFS, cfg.Workers, cfg.Filters, scanReporter(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("scanning source: %w", err)
@@ -381,21 +392,17 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 			// source pass. Skip entirely to avoid double-counting.
 			continue
 		}
-		// For local destinations, attempt quarantine via the versions service.
-		// For remote destinations, fall back to direct removal.
-		localDst, isLocal := dstFS.(*mountfs.LocalFS)
-		if isLocal && cfg.VersionsSvc != nil {
+		// Destination is guaranteed to be *mountfs.LocalFS here: the guard at
+		// the top of runMirror refuses non-local destinations because there
+		// is no remote-quarantine implementation yet, and this branch would
+		// otherwise hard-delete the file. Soft delete is a CLAUDE.md rule.
+		localDst := dstFS.(*mountfs.LocalFS)
+		if cfg.VersionsSvc == nil {
+			result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: versions service not configured")})
+		} else {
 			destPath := filepath.Join(localDst.Root(), filepath.FromSlash(destFi.RelPath))
 			if _, err := cfg.VersionsSvc.Quarantine(ctx, cfg.JobID, destFi.RelPath, destPath, localDst.Root(), effectiveAlgo(cfg)); err != nil {
 				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: %w", err)})
-			} else {
-				result.Quarantined++
-				_ = e.manifest.Delete(ctx, cfg.JobID, destFi.RelPath)
-			}
-		} else {
-			// Remote dest: just remove the file.
-			if err := dstFS.Remove(destFi.RelPath); err != nil {
-				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("remove: %w", err)})
 			} else {
 				result.Quarantined++
 				_ = e.manifest.Delete(ctx, cfg.JobID, destFi.RelPath)
@@ -1066,33 +1073,53 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 	if err != nil {
 		return 0, fmt.Errorf("creating destination: %w", err)
 	}
-	defer dstFile.Close()
+	// Intentionally NOT deferred: the final flush/fsync error surfaces on
+	// Close, and discarding it (as a deferred Close would) leaves the manifest
+	// claiming a hash the on-disk bytes do not match. Every error path below
+	// closes and removes the partial destination explicitly.
 
 	algo := effectiveAlgo(cfg)
 	srcHasher := newHasher(algo)
-	dstHasher := newHasher(algo)
 
-	// Single pass: throttled read → tee to src hasher → write to dest file + dest hasher.
-	// Wrap the destination writer with progressWriter when a mid-copy callback is set.
+	// Single pass: throttled read → tee to src hasher → write to dest file.
+	// The destination hash is read back from disk after Close so flush/fsync
+	// failures that an in-memory MultiWriter view would miss still fail the
+	// transfer.
 	throttled := newThrottledReader(srcFile, cfg.BandwidthLimitKB, cfg.PauseCh)
 	tee := io.TeeReader(throttled, srcHasher)
-	dst := io.Writer(io.MultiWriter(dstFile, dstHasher))
+	var dst io.Writer = dstFile
 	if cfg.OnCopyProgress != nil {
 		dst = &progressWriter{w: dst, onUpdate: cfg.OnCopyProgress}
 	}
 	written, copyErr := io.Copy(dst, tee)
 
-	if tr, ok := throttled.(*throttledReader); ok && tr.paused {
+	closeAndRemove := func() {
+		_ = dstFile.Close()
 		_ = dstFS.Remove(fi.RelPath)
+	}
+
+	if tr, ok := throttled.(*throttledReader); ok && tr.paused {
+		closeAndRemove()
 		return 0, errMidFilePause
 	}
 	if copyErr != nil {
+		closeAndRemove()
 		return 0, fmt.Errorf("copying file: %w", copyErr)
 	}
 
+	if err := dstFile.Close(); err != nil {
+		_ = dstFS.Remove(fi.RelPath)
+		return 0, fmt.Errorf("closing destination: %w", err)
+	}
+
 	srcHash := hex.EncodeToString(srcHasher.Sum(nil))
-	dstHash := hex.EncodeToString(dstHasher.Sum(nil))
+	dstHash, err := hashFSFile(dstFS, fi.RelPath, algo)
+	if err != nil {
+		_ = dstFS.Remove(fi.RelPath)
+		return 0, fmt.Errorf("hashing destination: %w", err)
+	}
 	if srcHash != dstHash {
+		_ = dstFS.Remove(fi.RelPath)
 		return 0, fmt.Errorf("checksum mismatch after transfer: src %s dest %s", srcHash, dstHash)
 	}
 

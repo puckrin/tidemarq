@@ -102,8 +102,21 @@ func seedAdmin(database *db.DB, cfg *config.Config) error {
 		return nil
 	}
 
+	if cfg.Admin.Password == "" {
+		return fmt.Errorf("no admin account exists and admin.password is not set: " +
+			"set TIDEMARQ_ADMIN_PASSWORD (or admin.password in the config file) " +
+			"to a value of at least 8 characters before first start")
+	}
 	if len(cfg.Admin.Password) < 8 {
 		return fmt.Errorf("admin.password must be at least 8 characters (got %d)", len(cfg.Admin.Password))
+	}
+	// Refuse the well-known seeded default documented in older README and
+	// docker-compose examples. Anyone deploying with this value loses a
+	// first-mover race to the /auth/change-password endpoint — see security
+	// review H2 (project-review 2026-12-08).
+	if cfg.Admin.Password == "admin123" {
+		return fmt.Errorf("admin.password must not be the documented default 'admin123': " +
+			"pick a strong unique password and set TIDEMARQ_ADMIN_PASSWORD")
 	}
 
 	log.Printf("no users found — creating default admin account (%q)", cfg.Admin.Username)
@@ -113,8 +126,8 @@ func seedAdmin(database *db.DB, cfg *config.Config) error {
 		return err
 	}
 
-	// Force the seeded admin to change its password on first login so the
-	// well-known default credential (admin/admin123) cannot remain in use.
+	// Force the seeded admin to change its password on first login so even
+	// an operator-set bootstrap value cannot remain in use indefinitely.
 	_, err = database.CreateUser(context.Background(), cfg.Admin.Username, hash, "admin", true)
 	return err
 }

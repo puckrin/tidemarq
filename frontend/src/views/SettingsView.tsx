@@ -41,11 +41,16 @@ function FirstRunBanner({ onDismiss }: { onDismiss: () => void }) {
 // Detect whether the user is likely still on the default password.
 // We can't know for sure from the frontend, so we flag it when the
 // only user is "admin" and the instance was created very recently (within 5 minutes).
-function useIsDefaultPassword(users: User[]) {
+function useIsDefaultPassword(users: User[], isFetched: boolean) {
   const SEEN_KEY = 'tidemarq_pwd_warned'
   const [show, setShow] = useState(false)
 
   useEffect(() => {
+    // Bail until the real users list has arrived. The query starts with the
+    // placeholder `[]`, which would otherwise hit the `!onlyAdmin` branch
+    // below, set the seen flag, and permanently suppress the banner before
+    // the real data could ever be evaluated.
+    if (!isFetched) return
     if (sessionStorage.getItem(SEEN_KEY)) return
     const first = users[0]
     const onlyAdmin = users.length === 1 && first?.username === 'admin'
@@ -53,7 +58,7 @@ function useIsDefaultPassword(users: User[]) {
     const createdAt = new Date(first!.created_at).getTime()
     const ageMs = Date.now() - createdAt
     if (ageMs < 5 * 60 * 1000) setShow(true)   // within 5 min of first start
-  }, [users])
+  }, [users, isFetched])
 
   const dismiss = () => { sessionStorage.setItem(SEEN_KEY, '1'); setShow(false) }
   return { show, dismiss }
@@ -70,7 +75,7 @@ export function SettingsView({ theme, onToggleTheme }: Props) {
   const qc    = useQueryClient()
   const toast = useToast()
 
-  const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: listUsers })
+  const { data: users = [], isFetched: usersFetched } = useQuery({ queryKey: ['users'], queryFn: listUsers })
   const { data: health }      = useQuery({ queryKey: ['health'], queryFn: getHealth })
   const { data: appSettings } = useQuery({ queryKey: ['settings'], queryFn: getSettings })
 
@@ -97,7 +102,7 @@ export function SettingsView({ theme, onToggleTheme }: Props) {
     onError: () => toast('Failed to save settings.', 'err'),
   })
 
-  const { show: showBanner, dismiss: dismissBanner } = useIsDefaultPassword(users)
+  const { show: showBanner, dismiss: dismissBanner } = useIsDefaultPassword(users, usersFetched)
 
   // New user form
   const [newUser, setNewUser]     = useState({ username: '', password: '', role: 'viewer' as User['role'] })

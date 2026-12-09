@@ -87,11 +87,11 @@ npm install && npm run dev
 
 On first start tidemarq will:
 
-- Create a default admin account — username `admin`, password `admin123`. **Log in and change this immediately via Settings → Users.**
+- Create a default admin account — username `admin`, password set by `TIDEMARQ_ADMIN_PASSWORD` (or `admin.password` in the config file). The backend refuses to start on a fresh database if this is unset, too short, or the legacy `admin123` default.
 - Auto-generate a TLS certificate if none is configured
 - Auto-generate a JWT signing secret stored in `<data_dir>/.jwt_secret`
 
-No manual token generation is required. The admin username and password can be overridden by mounting `tidemarq.example.yaml` as a config file — see [advanced configuration](tidemarq.example.yaml) — but this is optional and not recommended for interactive deployments.
+On first login the admin account is flagged `password_change_required`, so the bootstrap value must be rotated before anything else works. See [advanced configuration](tidemarq.example.yaml) for config-file alternatives.
 
 ### Persistent data
 

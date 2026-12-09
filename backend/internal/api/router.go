@@ -145,8 +145,14 @@ func (s *Server) Routes() http.Handler {
 				r.Put("/api/v1/settings", s.handleUpdateSettings)
 			})
 
-			// Directory browser: all authenticated users can browse.
-			r.Get("/api/v1/browse", s.handleBrowse)
+			// Directory browser: admin/operator only. The handler accepts any
+			// absolute path (it's the picker that feeds job source/destination
+			// selection), so a Viewer-role token would otherwise be able to
+			// enumerate the host filesystem the service process can see.
+			r.Group(func(r chi.Router) {
+				r.Use(auth.RequireRole("admin", "operator"))
+				r.Get("/api/v1/browse", s.handleBrowse)
+			})
 
 			// Audit log: all authenticated can read; export is admin only.
 			r.Get("/api/v1/audit", s.handleListAuditLog)

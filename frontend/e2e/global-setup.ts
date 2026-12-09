@@ -25,10 +25,12 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url))
 // the backend serves the dist and both are the same.
 const BACKEND_URL = process.env.TIDEMARQ_BACKEND_URL ?? process.env.TIDEMARQ_URL ?? 'https://localhost:8443'
 const ADMIN_USER  = process.env.TIDEMARQ_ADMIN_USER     ?? 'admin'
-// Seeded default; only used to bootstrap a fresh backend whose admin still
-// has password_change_required=true. After the first run this password no
-// longer exists on the backend — the admin has been rotated to TEST_PASS.
-const ADMIN_PASS  = process.env.TIDEMARQ_ADMIN_PASSWORD ?? 'admin123'
+// Bootstrap password; only used to bootstrap a fresh backend whose admin
+// still has password_change_required=true. After the first run this password
+// no longer exists on the backend — the admin has been rotated to TEST_PASS.
+// Must match the TIDEMARQ_ADMIN_PASSWORD the backend was started with. The
+// backend refuses to seed with the legacy 'admin123' default (security H2).
+const ADMIN_PASS  = process.env.TIDEMARQ_ADMIN_PASSWORD ?? 'tidemarq-bootstrap'
 // The password every test uses. Global-setup rotates the seeded admin onto
 // this value on first run so the suite has a single, stable credential.
 const TEST_PASS   = process.env.TIDEMARQ_TEST_PASSWORD  ?? 'tidemarq-test-12345'

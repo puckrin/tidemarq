@@ -21,8 +21,13 @@ services:
     restart: unless-stopped
 
     # The default admin account is created on first start with username `admin`
-    # and password `admin123`. Log in at https://localhost:8717 and change the
-    # password immediately via Settings → Users.
+    # and the password from TIDEMARQ_ADMIN_PASSWORD. The backend refuses to
+    # start on a fresh database if the variable is unset or set to the legacy
+    # 'admin123' value. Log in at https://localhost:8717 with the password
+    # you set — you will be forced to change it before anything else works.
+    #
+    # environment:
+    #   - TIDEMARQ_ADMIN_PASSWORD=change-me-on-first-login
     #
     # For advanced configuration (custom ports, bring-your-own TLS certificate,
     # stable JWT secret), mount tidemarq.example.yaml from

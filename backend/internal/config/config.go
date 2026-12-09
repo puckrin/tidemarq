@@ -59,7 +59,10 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("auth.jwt_secret", "")
 	v.SetDefault("auth.jwt_ttl", 24*time.Hour)
 	v.SetDefault("admin.username", "admin")
-	v.SetDefault("admin.password", "admin123")
+	// No compiled-in default password. Operators must set admin.password in
+	// the config file or TIDEMARQ_ADMIN_PASSWORD; seedAdmin refuses to start
+	// otherwise. See cmd/tidemarq/main.go:seedAdmin.
+	v.SetDefault("admin.password", "")
 
 	if path != "" {
 		v.SetConfigFile(path)

@@ -48,8 +48,9 @@ rm -rf "$E2E_DATA"
 mkdir -p "$E2E_DATA"
 
 # 3. Start the backend in the background. All paths are forced to the
-#    isolated dir; the admin password is set to admin123 so global-setup
-#    can bootstrap → TEST_PASS on the first login.
+#    isolated dir; the admin password is set to a non-default bootstrap
+#    value so global-setup can rotate → TEST_PASS on the first login.
+#    The backend now refuses to seed with the legacy 'admin123' default.
 echo "[e2e] Starting backend"
 (
   cd "$BACKEND_DIR"
@@ -57,7 +58,7 @@ echo "[e2e] Starting backend"
   TIDEMARQ_DATABASE_PATH="./e2e-data/tidemarq.db" \
   TIDEMARQ_TLS_CERT_FILE="./e2e-data/certs/server.crt" \
   TIDEMARQ_TLS_KEY_FILE="./e2e-data/certs/server.key" \
-  TIDEMARQ_ADMIN_PASSWORD="admin123" \
+  TIDEMARQ_ADMIN_PASSWORD="tidemarq-bootstrap" \
   exec go run ./cmd/tidemarq
 ) > "$E2E_DATA/backend.log" 2>&1 &
 BACKEND_PID=$!

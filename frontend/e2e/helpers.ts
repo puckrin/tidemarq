@@ -2,10 +2,13 @@ import { Page } from '@playwright/test'
 
 // Two distinct credentials need to exist for the e2e suite:
 //
-//   ADMIN_PASS — the password the backend was seeded with (default "admin123").
-//                Only used by global-setup, and only on the very first run
-//                against a fresh backend that has the seeded admin's
-//                password_change_required flag still set to true.
+//   ADMIN_PASS — the password the backend was seeded with (bootstrap value,
+//                must match TIDEMARQ_ADMIN_PASSWORD the backend started with;
+//                scripts/e2e.sh sets it to "tidemarq-bootstrap"). Only used
+//                by global-setup, and only on the very first run against a
+//                fresh backend that has the seeded admin's
+//                password_change_required flag still set to true. The
+//                backend refuses to seed with the legacy 'admin123' default.
 //
 //   TEST_PASS  — the password every test logs in with. Global-setup rotates
 //                the admin from ADMIN_PASS to TEST_PASS on first run (which
@@ -16,7 +19,7 @@ import { Page } from '@playwright/test'
 // in handleChangePassword accepts them. They must also differ from each
 // other — the backend rejects new == current.
 export const ADMIN_USER = process.env.TIDEMARQ_ADMIN_USER     ?? 'admin'
-export const ADMIN_PASS = process.env.TIDEMARQ_ADMIN_PASSWORD ?? 'admin123'
+export const ADMIN_PASS = process.env.TIDEMARQ_ADMIN_PASSWORD ?? 'tidemarq-bootstrap'
 export const TEST_PASS  = process.env.TIDEMARQ_TEST_PASSWORD  ?? 'tidemarq-test-12345'
 
 /**
