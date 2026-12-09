@@ -24,11 +24,25 @@ type loginLimiter struct {
 	lastSweep time.Time
 }
 
-func newLoginLimiter() *loginLimiter {
+// defaultLoginRateWindow and defaultLoginRateMax are the floor used when the
+// caller passes zero/zero. Keep them close to the sensible production setting
+// so forgotten wiring doesn't silently disable the limiter.
+const (
+	defaultLoginRateWindow = time.Minute
+	defaultLoginRateMax    = 5
+)
+
+func newLoginLimiter(maxInWin int, window time.Duration) *loginLimiter {
+	if maxInWin <= 0 {
+		maxInWin = defaultLoginRateMax
+	}
+	if window <= 0 {
+		window = defaultLoginRateWindow
+	}
 	return &loginLimiter{
 		hits:      make(map[string][]time.Time),
-		window:    time.Minute,
-		maxInWin:  5,
+		window:    window,
+		maxInWin:  maxInWin,
 		lastSweep: time.Now(),
 	}
 }

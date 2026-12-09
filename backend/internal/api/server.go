@@ -68,7 +68,7 @@ func NewServer(
 		mountsSvc:    mountsSvc,
 		auditSvc:     auditSvc,
 		wsNonces:     newWSNonceStore(),
-		loginLimit:   newLoginLimiter(),
+		loginLimit:   newLoginLimiter(cfg.Auth.LoginRateLimit.MaxAttempts, cfg.Auth.LoginRateLimit.Window),
 		startTime:    time.Now(),
 	}
 }

@@ -38,8 +38,19 @@ type TLSConfig struct {
 }
 
 type AuthConfig struct {
-	JWTSecret string        `mapstructure:"jwt_secret"`
-	JWTTTL    time.Duration `mapstructure:"jwt_ttl"`
+	JWTSecret       string          `mapstructure:"jwt_secret"`
+	JWTTTL          time.Duration   `mapstructure:"jwt_ttl"`
+	LoginRateLimit  LoginRateLimit  `mapstructure:"login_rate_limit"`
+}
+
+// LoginRateLimit bounds how aggressively the /auth/login endpoint accepts
+// repeat attempts from a single IP. The defaults (5 per minute) slow a
+// password-spray without rejecting a legitimate operator fat-fingering a
+// password; raise MaxAttempts to a large value in e2e environments where
+// the suite logs in repeatedly from 127.0.0.1.
+type LoginRateLimit struct {
+	MaxAttempts int           `mapstructure:"max_attempts"`
+	Window      time.Duration `mapstructure:"window"`
 }
 
 type AdminConfig struct {
@@ -68,6 +79,8 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("tls.key_file", "/data/certs/server.key")
 	v.SetDefault("auth.jwt_secret", "")
 	v.SetDefault("auth.jwt_ttl", 24*time.Hour)
+	v.SetDefault("auth.login_rate_limit.max_attempts", 5)
+	v.SetDefault("auth.login_rate_limit.window", time.Minute)
 	v.SetDefault("credentials.aes_secret", "")
 	v.SetDefault("admin.username", "admin")
 	// No compiled-in default password. Operators must set admin.password in

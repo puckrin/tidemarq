@@ -27,51 +27,32 @@ export function LoginView({ onLogin }: Props) {
     }
   }
 
+  // The login screen is intentionally theme-independent — it's shown before
+  // the theme hook has anything to read — so colours use the fixed :root
+  // palette (--dark-teal, --ghost-teal, …) rather than the theme-switching
+  // tokens (--bg, --text, …). Keep hex values out of the markup so brand
+  // tweaks only need to touch tokens.css.
   return (
-    <div style={{
-      width: '100%',
-      height: '100%',
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: '#0A4452',   /* always sidebar teal — independent of theme */
-    }}>
-
-      {/* Logo + wordmark — flex-start so SVG top = wordmark top; SVG sized to match text block height */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, marginBottom: 32 }}>
-        <svg width="55" height="55" viewBox="0 0 36 36" fill="none" style={{ flexShrink: 0 }}>
-          <rect x="0" y="27" width="36" height="4" rx="2" fill="#E0F4F7" opacity="0.28"/>
-          <rect x="0" y="19" width="27" height="4" rx="2" fill="#E0F4F7" opacity="0.50"/>
-          <rect x="0" y="11" width="18" height="4" rx="2" fill="#E0F4F7" opacity="0.75"/>
-          <rect x="0" y="3"  width="10" height="4" rx="2" fill="#E0F4F7" opacity="1"/>
+    <div className="login-root">
+      <div className="login-brand">
+        <svg width="55" height="55" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <rect x="0" y="27" width="36" height="4" rx="2" fill="var(--ghost-teal)" opacity="0.28"/>
+          <rect x="0" y="19" width="27" height="4" rx="2" fill="var(--ghost-teal)" opacity="0.50"/>
+          <rect x="0" y="11" width="18" height="4" rx="2" fill="var(--ghost-teal)" opacity="0.75"/>
+          <rect x="0" y="3"  width="10" height="4" rx="2" fill="var(--ghost-teal)" opacity="1"/>
         </svg>
         <div>
-          <div style={{ fontSize: 26, fontWeight: 700, color: '#E0F4F7', letterSpacing: -0.5, lineHeight: 1.2 }}>
-            tidemarq
-          </div>
-          <div style={{ fontSize: 11, color: '#5DC4D4', marginTop: 3 }}>
-            keep your directories in line
-          </div>
+          <div className="login-wordmark">tidemarq</div>
+          <div className="login-tagline">keep your directories in line</div>
         </div>
       </div>
 
-      {/* Card */}
-      <div style={{
-        width: 360,
-        background: '#0d4354',
-        border: '1px solid rgba(163,221,230,0.14)',
-        borderRadius: 10,
-        padding: 28,
-        boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
-      }}>
-        <div style={{ fontSize: 17, fontWeight: 600, color: '#E0F4F7', marginBottom: 22 }}>
-          Sign in
-        </div>
+      <div className="login-card">
+        <div className="login-card-title">Sign in</div>
 
         <form onSubmit={submit}>
           <div className="fg">
-            <label htmlFor="login-username" className="fl" style={{ color: '#A3DDE6' }}>Username</label>
+            <label htmlFor="login-username" className="fl login-label">Username</label>
             <input
               id="login-username"
               className="fi"
@@ -85,7 +66,7 @@ export function LoginView({ onLogin }: Props) {
           </div>
 
           <div className="fg">
-            <label htmlFor="login-password" className="fl" style={{ color: '#A3DDE6' }}>Password</label>
+            <label htmlFor="login-password" className="fl login-label">Password</label>
             <input
               id="login-password"
               className="fi"
@@ -97,11 +78,7 @@ export function LoginView({ onLogin }: Props) {
             />
           </div>
 
-          {error && (
-            <div style={{ color: '#F28B74', fontSize: 13, marginBottom: 14 }}>
-              {error}
-            </div>
-          )}
+          {error && <div className="login-error">{error}</div>}
 
           <Button
             variant="primary"

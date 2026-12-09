@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AuthProvider, useAuth } from './store/auth'
 import { ToastProvider } from './components/Toast'
@@ -31,9 +31,11 @@ function Shell() {
   const { theme, toggle } = useTheme()
   const [view, setView]   = useState<View>('dashboard')
   const [jobId, setJobId] = useState<number | undefined>()
-  const [authed, setAuthed] = useState(!!user)
 
-  useEffect(() => { setAuthed(!!user) }, [user])
+  // Derive auth state directly from the auth context rather than mirroring
+  // it in local state — a copy + useEffect sync lands one render late and
+  // can show stale screens after logout.
+  const authed = !!user
 
   // Hold off on the background polling queries while the user is on the
   // forced-change screen. They'd just 403 with password_change_required.
@@ -62,7 +64,9 @@ function Shell() {
   }
 
   if (!authed) {
-    return <LoginView onLogin={() => setAuthed(true)} />
+    // LoginView calls onLogin after a successful login; the auth context then
+    // has `user`, which flips `authed` on the next render — nothing to do here.
+    return <LoginView onLogin={() => {}} />
   }
 
   // The seeded default-admin account (or anything else the backend has

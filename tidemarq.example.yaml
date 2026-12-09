@@ -30,6 +30,11 @@ auth:
   # Environment variable: TIDEMARQ_AUTH_JWT_SECRET
   # jwt_secret: ""
   # jwt_ttl: 24h
+  # login_rate_limit:
+  #   # Max failed /auth/login attempts per IP within the window before
+  #   # subsequent attempts return 429 with Retry-After.
+  #   max_attempts: 5
+  #   window: 1m
 
 admin:
   # Credentials for the built-in admin account created on first start.

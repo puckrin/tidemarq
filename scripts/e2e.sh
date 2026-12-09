@@ -59,6 +59,7 @@ echo "[e2e] Starting backend"
   TIDEMARQ_TLS_CERT_FILE="./e2e-data/certs/server.crt" \
   TIDEMARQ_TLS_KEY_FILE="./e2e-data/certs/server.key" \
   TIDEMARQ_ADMIN_PASSWORD="tidemarq-bootstrap" \
+  TIDEMARQ_AUTH_LOGIN_RATE_LIMIT_MAX_ATTEMPTS="10000" \
   exec go run ./cmd/tidemarq
 ) > "$E2E_DATA/backend.log" 2>&1 &
 BACKEND_PID=$!

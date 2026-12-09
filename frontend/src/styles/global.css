@@ -115,7 +115,7 @@ tbody tr { border-bottom: 1px solid var(--border); transition: background .1s; c
 tbody tr:hover { background: var(--hover); }
 tbody tr:last-child { border-bottom: none; }
 td { padding: 10px 12px; vertical-align: middle; }
-.td-mono { font-family: 'Courier New', monospace; font-size: 12px; color: var(--text2); }
+.td-mono { font-family: 'Courier New', monospace; font-size: 13px; color: var(--text2); }
 .td-muted { color: var(--text2); font-size: 12px; }
 
 /* ── FORM ────────────────────────────────────────────── */
@@ -337,3 +337,15 @@ tr:hover .row-acts { opacity: 1; }
 .mb16    { margin-bottom: 16px; }
 .mb24    { margin-bottom: 24px; }
 .field   { margin-bottom: 16px; }
+
+/* ── LOGIN ───────────────────────────────────────────── */
+/* Fixed teal palette — login runs before the theme hook so it must not
+   switch with --bg/--text. */
+.login-root       { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--dark-teal); }
+.login-brand      { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 32px; }
+.login-wordmark   { font-size: 26px; font-weight: 700; color: var(--ghost-teal); letter-spacing: -0.5px; line-height: 1.2; }
+.login-tagline    { font-size: 11px; color: var(--light-teal); margin-top: 3px; }
+.login-card       { width: 360px; background: var(--login-card); border: 1px solid rgba(163,221,230,0.14); border-radius: 10px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.4); }
+.login-card-title { font-size: 17px; font-weight: 600; color: var(--ghost-teal); margin-bottom: 22px; }
+.login-label      { color: var(--pale-teal); }
+.login-error      { color: var(--coral-light); font-size: 13px; margin-bottom: 14px; }

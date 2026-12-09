@@ -23,6 +23,10 @@
   --white: #FFFFFF;
   --sidebar-width: 256px;
   --radius: 6px;
+
+  /* Login card sits above --dark-teal, intentionally brand-fixed (no
+     theme variants). Pulled out so LoginView carries no hex literals. */
+  --login-card: #0d4354;
 }
 
 [data-theme='dark'] {
