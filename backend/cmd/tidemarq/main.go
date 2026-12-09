@@ -48,6 +48,9 @@ func run(configPath string) error {
 	if err := config.EnsureJWTSecret(cfg); err != nil {
 		return fmt.Errorf("ensuring jwt secret: %w", err)
 	}
+	if err := config.EnsureCredentialSecret(cfg); err != nil {
+		return fmt.Errorf("ensuring credentials secret: %w", err)
+	}
 
 	database, err := db.Open(cfg.Database.Path)
 	if err != nil {
@@ -78,7 +81,7 @@ func run(configPath string) error {
 	syncEngine := engine.New(manifestStore)
 	conflictsSvc := conflicts.New(database)
 	versionsSvc := versions.New(database, versionsDir)
-	mountsSvc := mounts.New(database, cfg.Auth.JWTSecret)
+	mountsSvc := mounts.New(database, cfg.Credentials.AESSecret)
 	auditSvc := audit.New(database)
 	jobsSvc := jobs.New(database, syncEngine, hub, watcher, versionsSvc, conflictsSvc, mountsSvc, auditSvc)
 

@@ -184,6 +184,33 @@ func TestLogin_UnknownUser(t *testing.T) {
 	}
 }
 
+// TestLogin_RateLimited verifies that a flood of failed logins from the same
+// caller is rejected with 429 after the limiter's threshold. newTestServer
+// consumes one slot via its initial admin login, so four more failures sit
+// under the five-per-minute cap and the fifth tips over.
+func TestLogin_RateLimited(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "wrong"})
+
+	for i := 0; i < 4; i++ {
+		resp := doRequest(t, ts, http.MethodPost, "/api/v1/auth/login", nil, bytes.NewReader(body))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: want 401, got %d", i+1, resp.StatusCode)
+		}
+	}
+
+	resp := doRequest(t, ts, http.MethodPost, "/api/v1/auth/login", nil, bytes.NewReader(body))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after exhausting window, got %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Error("429 response must carry Retry-After header")
+	}
+}
+
 // --- JWT middleware ---
 
 func TestProtectedEndpoint_NoToken(t *testing.T) {

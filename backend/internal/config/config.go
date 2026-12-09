@@ -13,11 +13,12 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig   `mapstructure:"server"`
-	Database DatabaseConfig `mapstructure:"database"`
-	TLS      TLSConfig      `mapstructure:"tls"`
-	Auth     AuthConfig     `mapstructure:"auth"`
-	Admin    AdminConfig    `mapstructure:"admin"`
+	Server      ServerConfig      `mapstructure:"server"`
+	Database    DatabaseConfig    `mapstructure:"database"`
+	TLS         TLSConfig         `mapstructure:"tls"`
+	Auth        AuthConfig        `mapstructure:"auth"`
+	Admin       AdminConfig       `mapstructure:"admin"`
+	Credentials CredentialsConfig `mapstructure:"credentials"`
 }
 
 type ServerConfig struct {
@@ -46,6 +47,15 @@ type AdminConfig struct {
 	Password string `mapstructure:"password"`
 }
 
+// CredentialsConfig holds the secret used to derive the AES-256 key that
+// encrypts stored mount credentials. It is distinct from Auth.JWTSecret so
+// that rotating the JWT signing key does not render encrypted blobs
+// unrecoverable, and so a compromise of one secret does not automatically
+// compromise the other.
+type CredentialsConfig struct {
+	AESSecret string `mapstructure:"aes_secret"`
+}
+
 func Load(path string) (*Config, error) {
 	v := viper.New()
 
@@ -58,6 +68,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("tls.key_file", "/data/certs/server.key")
 	v.SetDefault("auth.jwt_secret", "")
 	v.SetDefault("auth.jwt_ttl", 24*time.Hour)
+	v.SetDefault("credentials.aes_secret", "")
 	v.SetDefault("admin.username", "admin")
 	// No compiled-in default password. Operators must set admin.password in
 	// the config file or TIDEMARQ_ADMIN_PASSWORD; seedAdmin refuses to start
@@ -118,5 +129,69 @@ func EnsureJWTSecret(cfg *Config) error {
 	}
 
 	cfg.Auth.JWTSecret = secret
+	return nil
+}
+
+// EnsureCredentialSecret guarantees cfg.Credentials.AESSecret is set to a
+// non-empty value. Resolution order:
+//
+//  1. An explicit value in the config or TIDEMARQ_CREDENTIALS_AES_SECRET env.
+//  2. <data_dir>/.crypt_secret, if present.
+//  3. Back-compat: <data_dir>/.jwt_secret, if present and .crypt_secret is
+//     not — migrates the JWT secret into .crypt_secret so existing encrypted
+//     mount credentials remain decryptable after the split. Operators can then
+//     rotate the JWT secret safely.
+//  4. A newly generated 32-byte random secret, persisted to .crypt_secret.
+//
+// Must be called after EnsureJWTSecret so the back-compat path can see the
+// legacy secret file.
+func EnsureCredentialSecret(cfg *Config) error {
+	if cfg.Credentials.AESSecret != "" {
+		return nil
+	}
+
+	cryptFile := filepath.Join(cfg.Server.DataDir, ".crypt_secret")
+
+	data, err := os.ReadFile(cryptFile)
+	if err == nil {
+		cfg.Credentials.AESSecret = strings.TrimSpace(string(data))
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("reading credentials secret file: %w", err)
+	}
+
+	// Back-compat: adopt the JWT secret as the credential secret on first
+	// upgrade. Before this split the two shared a value, so this keeps
+	// previously-encrypted mount blobs readable.
+	legacyFile := filepath.Join(cfg.Server.DataDir, ".jwt_secret")
+	if legacyData, legacyErr := os.ReadFile(legacyFile); legacyErr == nil {
+		legacy := strings.TrimSpace(string(legacyData))
+		if legacy != "" {
+			if err := os.MkdirAll(cfg.Server.DataDir, 0o700); err != nil {
+				return fmt.Errorf("creating data dir: %w", err)
+			}
+			if err := os.WriteFile(cryptFile, []byte(legacy+"\n"), 0o600); err != nil {
+				return fmt.Errorf("writing credentials secret file: %w", err)
+			}
+			cfg.Credentials.AESSecret = legacy
+			return nil
+		}
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return fmt.Errorf("generating credentials secret: %w", err)
+	}
+	secret := base64.StdEncoding.EncodeToString(raw)
+
+	if err := os.MkdirAll(cfg.Server.DataDir, 0o700); err != nil {
+		return fmt.Errorf("creating data dir: %w", err)
+	}
+	if err := os.WriteFile(cryptFile, []byte(secret+"\n"), 0o600); err != nil {
+		return fmt.Errorf("writing credentials secret file: %w", err)
+	}
+
+	cfg.Credentials.AESSecret = secret
 	return nil
 }

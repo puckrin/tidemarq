@@ -37,3 +37,17 @@ admin:
   # Simpler alternative: set TIDEMARQ_ADMIN_PASSWORD in docker-compose.yml instead.
   # username: admin
   # password: ""
+
+credentials:
+  # Secret used to derive the AES-256 key that encrypts stored mount
+  # credentials (SMB/SFTP passwords, SSH keys). Kept distinct from
+  # auth.jwt_secret so a signing-key rotation does not render encrypted
+  # credential blobs unreadable, and a leak of one secret does not
+  # automatically expose the other.
+  #
+  # If left empty, a secret is auto-generated on first start and saved to
+  # <data_dir>/.crypt_secret. On upgrade from a version that shared this
+  # value with auth.jwt_secret, the JWT secret is migrated once so existing
+  # encrypted mounts remain decryptable.
+  # Environment variable: TIDEMARQ_CREDENTIALS_AES_SECRET
+  # aes_secret: ""

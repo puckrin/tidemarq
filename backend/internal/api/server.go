@@ -41,6 +41,7 @@ type Server struct {
 	mountsSvc    *mounts.Service
 	auditSvc     *audit.Service
 	wsNonces     *wsNonceStore
+	loginLimit   *loginLimiter
 	startTime    time.Time
 }
 
@@ -67,6 +68,7 @@ func NewServer(
 		mountsSvc:    mountsSvc,
 		auditSvc:     auditSvc,
 		wsNonces:     newWSNonceStore(),
+		loginLimit:   newLoginLimiter(),
 		startTime:    time.Now(),
 	}
 }

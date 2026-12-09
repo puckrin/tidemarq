@@ -1,12 +1,78 @@
 package api
 
 import (
+	"log"
 	"net/http"
+	"net/url"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/tidemarq/tidemarq/internal/auth"
 )
+
+// sensitiveQueryKeys are query-parameter names whose values must never reach
+// the request log. Currently just the short-lived WebSocket auth token.
+var sensitiveQueryKeys = []string{"token"}
+
+// requestLogger is a drop-in replacement for chi's middleware.Logger that
+// redacts sensitive query-string values before writing the access log line.
+// Chi's own Logger prints the raw RequestURI and leaks /ws?token=<jwt>.
+func requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		next.ServeHTTP(ww, r)
+		log.Printf("%s %s %d %dB %s",
+			r.Method, redactURL(r.URL), ww.Status(), ww.BytesWritten(),
+			time.Since(start).Round(time.Millisecond))
+	})
+}
+
+// maxRequestBodyBytes caps the body of any single request at 1 MiB. Every
+// current endpoint takes small JSON envelopes — logins, mount definitions,
+// job configs — which fit comfortably inside this ceiling. The cap guards
+// against an unauthenticated POST (login) streaming an attacker-controlled
+// gigabyte into memory.
+const maxRequestBodyBytes = 1 << 20
+
+// maxBodyBytes caps each request's body at the given byte limit so
+// json.Decoder cannot be coerced into unbounded allocations.
+func maxBodyBytes(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// redactURL returns u's string form with every sensitive query value
+// replaced by REDACTED. Safe on nil / empty query.
+func redactURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		return u.Path
+	}
+	q := u.Query()
+	dirty := false
+	for _, k := range sensitiveQueryKeys {
+		if q.Has(k) {
+			q.Set(k, "REDACTED")
+			dirty = true
+		}
+	}
+	if !dirty {
+		return u.RequestURI()
+	}
+	clone := *u
+	clone.RawQuery = q.Encode()
+	return clone.RequestURI()
+}
 
 // requirePasswordCurrent blocks every authenticated request except the
 // change-password endpoint when the user's JWT carries the
@@ -47,9 +113,10 @@ func securityHeaders(next http.Handler) http.Handler {
 // Routes builds and returns the application router.
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(requestLogger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.RealIP)
+	r.Use(maxBodyBytes(maxRequestBodyBytes))
 	r.Use(securityHeaders)
 
 	// Public endpoints.
