@@ -15,10 +15,16 @@ type loginRequest struct {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+
 	// Rate-limit by caller IP before touching the body so a password-spray
 	// cannot run bcrypt a thousand times per second.
-	if ok, retry := s.loginLimit.allow(clientIP(r)); !ok {
+	if ok, retry := s.loginLimit.allow(ip); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+		if s.auditSvc != nil {
+			s.auditSvc.LogAuth(r.Context(), ip, "login_rate_limited",
+				"Login rate limit exceeded", "")
+		}
 		writeError(w, http.StatusTooManyRequests, "too many login attempts; retry later", "rate_limited")
 		return
 	}
@@ -40,11 +46,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// indistinguishable from a valid username with a wrong password.
 		// Without this, timing alone reveals whether a username exists.
 		auth.CheckPasswordDummy(req.Password)
+		if s.auditSvc != nil {
+			// Record failed logins against the supplied username so an operator can
+			// see which accounts are being probed.
+			s.auditSvc.LogAuth(r.Context(), req.Username, "login_failed",
+				"Login failed (unknown user)", "ip="+ip)
+		}
 		writeError(w, http.StatusUnauthorized, "invalid credentials", "invalid_credentials")
 		return
 	}
 
 	if !auth.CheckPassword(user.PasswordHash, req.Password) {
+		if s.auditSvc != nil {
+			s.auditSvc.LogAuth(r.Context(), user.Username, "login_failed",
+				"Login failed (bad password)", "ip="+ip)
+		}
 		writeError(w, http.StatusUnauthorized, "invalid credentials", "invalid_credentials")
 		return
 	}
@@ -55,6 +71,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogAuth(r.Context(), user.Username, "login_success",
+			"Login succeeded", "ip="+ip)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }
 
@@ -127,5 +147,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogAuth(r.Context(), user.Username, "password_changed",
+			"Password changed", "")
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }

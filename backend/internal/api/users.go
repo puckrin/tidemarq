@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/tidemarq/tidemarq/internal/auth"
 	"github.com/tidemarq/tidemarq/internal/db"
@@ -74,6 +75,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogAuth(r.Context(), actorFromRequest(r), "user_created",
+			"Created user "+user.Username, "role="+user.Role)
+	}
 	writeJSON(w, http.StatusCreated, user)
 }
 
@@ -148,6 +153,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogAuth(r.Context(), actorFromRequest(r), "user_updated",
+			"Updated user "+user.Username, userUpdateDetail(params))
+	}
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -165,6 +174,12 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolve the username before deletion so the audit entry can carry it.
+	var target string
+	if u, err := s.db.GetUserByID(r.Context(), id); err == nil {
+		target = u.Username
+	}
+
 	if err := s.db.DeleteUser(r.Context(), id); err != nil {
 		if err == db.ErrNotFound {
 			writeError(w, http.StatusNotFound, "user not found", "not_found")
@@ -174,6 +189,40 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogAuth(r.Context(), actorFromRequest(r), "user_deleted",
+			"Deleted user "+target, "")
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// actorFromRequest returns the authenticated username carried in the request
+// claims, or "unknown" if none are present (should not happen for authed
+// routes but keeps logs non-empty rather than crashing).
+func actorFromRequest(r *http.Request) string {
+	if c := auth.ClaimsFromContext(r.Context()); c != nil {
+		return c.Username
+	}
+	return "unknown"
+}
+
+// userUpdateDetail returns a compact description of which fields a user
+// update touched, so the audit log distinguishes a password reset from a
+// role change without having to diff the row.
+func userUpdateDetail(p db.UpdateUserParams) string {
+	parts := make([]string, 0, 3)
+	if p.Username != nil {
+		parts = append(parts, "username")
+	}
+	if p.PasswordHash != nil {
+		parts = append(parts, "password")
+	}
+	if p.Role != nil {
+		parts = append(parts, "role")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "fields=" + strings.Join(parts, ",")
 }
 

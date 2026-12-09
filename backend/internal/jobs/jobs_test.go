@@ -320,6 +320,58 @@ func TestService_Pause_AndResume(t *testing.T) {
 	}
 }
 
+// TestService_Pause_Concurrent exercises the pause path under two overlapping
+// callers. Before the sync.Once guard this could double-close the pause
+// channel and panic; now it must stay quiet.
+func TestService_Pause_Concurrent(t *testing.T) {
+	svc, src, dst := newTestService(t)
+	ctx := context.Background()
+
+	data := string(make([]byte, 32*1024))
+	for i := 0; i < 8; i++ {
+		writeFile(t, filepath.Join(src, fmt.Sprintf("file%02d.bin", i)), data)
+	}
+
+	j, err := svc.Create(ctx, jobs.CreateParams{
+		Name: "pause-concurrent", SourcePath: src, DestinationPath: dst,
+		Mode: "one-way-backup", BandwidthLimitKB: 64,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := svc.Run(ctx, j.ID); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	waitStatus(t, svc, j.ID, "running", 5*time.Second)
+
+	// Fire several Pause calls as close to simultaneous as the scheduler
+	// allows. None of them may panic from a double close.
+	done := make(chan error, 10)
+	for i := 0; i < 10; i++ {
+		go func() { done <- svc.Pause(ctx, j.ID) }()
+	}
+	for i := 0; i < 10; i++ {
+		if err := <-done; err != nil {
+			// ErrNotRunning is fine: the first pause may have already made the
+			// job exit before a later goroutine looked up the run map.
+			if err != jobs.ErrNotRunning {
+				t.Errorf("concurrent Pause returned %v", err)
+			}
+		}
+	}
+
+	// Let the paused job settle so later test cleanup doesn't race it.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := svc.Get(ctx, j.ID)
+		if got != nil && (got.Status == "paused" || got.Status == "idle") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("job did not reach paused or idle in time")
+}
+
 func TestService_InvalidMode(t *testing.T) {
 	svc, src, dst := newTestService(t)
 	_, err := svc.Create(context.Background(), jobs.CreateParams{

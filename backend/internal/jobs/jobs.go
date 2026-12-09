@@ -82,8 +82,9 @@ type UpdateParams struct {
 
 // runContext tracks an in-progress job run.
 type runContext struct {
-	cancel  context.CancelFunc
-	pauseCh chan struct{} // closed to signal a pause
+	cancel    context.CancelFunc
+	pauseCh   chan struct{} // closed to signal a pause
+	pauseOnce sync.Once     // guards pauseCh close so concurrent Pause calls cannot panic
 }
 
 // Service manages job CRUD, scheduling, watching, and execution.
@@ -367,6 +368,8 @@ func (s *Service) Run(ctx context.Context, id int64) error {
 }
 
 // Pause signals a running job to stop gracefully after its current file.
+// Safe to call concurrently: sync.Once guarantees the pause channel is
+// closed at most once, so two overlapping Pause calls can never panic.
 func (s *Service) Pause(ctx context.Context, id int64) error {
 	s.mu.Lock()
 	rc, ok := s.running[id]
@@ -374,13 +377,7 @@ func (s *Service) Pause(ctx context.Context, id int64) error {
 	if !ok {
 		return ErrNotRunning
 	}
-	// Close the pause channel exactly once.
-	select {
-	case <-rc.pauseCh:
-		// Already closed.
-	default:
-		close(rc.pauseCh)
-	}
+	rc.pauseOnce.Do(func() { close(rc.pauseCh) })
 	return nil
 }
 

@@ -40,6 +40,18 @@ func (s *Service) LogJob(ctx context.Context, jobID int64, jobName, actor, event
 	})
 }
 
+// LogAuth records an authentication or account-management event. Not tied to
+// any job, so JobID is nil. Use for login success/failure, rate-limit hits,
+// password changes, and user-account CRUD by an admin.
+func (s *Service) LogAuth(ctx context.Context, actor, event, message, detail string) {
+	s.Log(ctx, db.CreateAuditEntryParams{
+		Actor:   actor,
+		Event:   event,
+		Message: message,
+		Detail:  detail,
+	})
+}
+
 // Query returns entries matching the filter.
 func (s *Service) Query(ctx context.Context, f db.AuditFilter) ([]*db.AuditEntry, error) {
 	return s.db.ListAuditEntries(ctx, f)
