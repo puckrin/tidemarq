@@ -741,6 +741,50 @@ func TestEngine_TwoWay_PrunesEmptyDirAfterQuarantine(t *testing.T) {
 	}
 }
 
+// TestEngine_TwoWay_SrcDeletedDestEdited_RaisesConflict verifies that when
+// source deletes a file and the destination copy has been edited since the
+// last sync, the engine records a conflict rather than silently quarantining
+// the user's edit.
+func TestEngine_TwoWay_SrcDeletedDestEdited_RaisesConflict(t *testing.T) {
+	eng, jobID, src, dst, vSvc, cSvc := testEnvFull(t)
+
+	writeFile(t, filepath.Join(src, "note.txt"), "baseline")
+
+	cfg := engine.Config{
+		JobID: jobID, Mode: "two-way",
+		SourcePath: src, DestinationPath: dst,
+		VersionsSvc: vSvc, ConflictsSvc: cSvc,
+		ConflictStrategy: "ask-user",
+	}
+
+	// First run: baseline, both sides match.
+	if _, err := eng.Run(context.Background(), cfg); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+
+	// User deletes the source copy, then edits the destination copy before
+	// the next sync. These are concurrent edits that must not silently resolve.
+	if err := os.Remove(filepath.Join(src, "note.txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dst, "note.txt"), "user's new content")
+
+	result, err := eng.Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+
+	if result.Conflicts != 1 {
+		t.Errorf("expected 1 conflict, got %d (Quarantined=%d)", result.Conflicts, result.Quarantined)
+	}
+	if result.Quarantined != 0 {
+		t.Errorf("user's edited dest copy must not be auto-quarantined; got %d", result.Quarantined)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "note.txt")); err != nil {
+		t.Errorf("destination copy must remain in place until the conflict is resolved: %v", err)
+	}
+}
+
 // TestEngine_Mirror_Idempotent verifies that a second mirror run with no
 // source changes produces zero copies and zero quarantine events.
 func TestEngine_Mirror_Idempotent(t *testing.T) {

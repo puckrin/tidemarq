@@ -670,12 +670,25 @@ func (e *Engine) runTwoWay(ctx context.Context, cfg Config) (*Result, error) {
 			}
 		} else {
 			// In manifest but no longer on source — source deleted it.
-			// Propagate: quarantine from dest.
 			if !inDestIndex(destIndex, destFi.RelPath) {
 				done++
 				continue
 			}
-			if cfg.VersionsSvc != nil {
+			// Before quarantining, check whether the destination has been edited
+			// since the last sync. If it has, this is a true conflict (source
+			// deleted vs destination modified) and must surface in the queue —
+			// silently moving the user's edit to quarantine would be destructive.
+			destState, statErr := conflicts.StatFile(destPath, algo)
+			if statErr != nil {
+				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: statErr})
+			} else if destState.ContentHash != entry.ContentHash {
+				result.Conflicts++
+				if cfg.ConflictsSvc != nil {
+					srcDeleted := conflicts.FileState{HashAlgo: algo}
+					_, _ = cfg.ConflictsSvc.Record(ctx, cfg.JobID, destFi.RelPath, strategy, "", srcDeleted, destState)
+				}
+			} else if cfg.VersionsSvc != nil {
+				// Unchanged on destination since last sync — safe to propagate the delete.
 				if _, err := cfg.VersionsSvc.Quarantine(ctx, cfg.JobID, destFi.RelPath, destPath, cfg.DestinationPath, algo); err != nil {
 					result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: %w", err)})
 				} else {
@@ -826,9 +839,11 @@ func (e *Engine) transferFileFS(ctx context.Context, cfg Config, srcFS, dstFS mo
 	algo := effectiveAlgo(cfg)
 	destHash, err := hashFSFile(dstFS, fi.RelPath, algo)
 	if err != nil {
+		_ = dstFS.Remove(fi.RelPath)
 		return 0, fmt.Errorf("hashing destination: %w", err)
 	}
 	if destHash != syncedHash {
+		_ = dstFS.Remove(fi.RelPath)
 		return 0, fmt.Errorf("checksum mismatch after transfer: src %s dest %s", syncedHash, destHash)
 	}
 
@@ -883,9 +898,11 @@ func (e *Engine) transferFile(ctx context.Context, cfg Config, srcAbsPath, dstAb
 	algo := effectiveAlgo(cfg)
 	destHash, err := hasher.HashFile(algo, dstAbsPath)
 	if err != nil {
+		_ = os.Remove(dstAbsPath)
 		return 0, fmt.Errorf("hashing destination: %w", err)
 	}
 	if destHash != syncedHash {
+		_ = os.Remove(dstAbsPath)
 		return 0, fmt.Errorf("checksum mismatch after transfer: src %s dest %s", syncedHash, destHash)
 	}
 
@@ -1036,9 +1053,11 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 					}
 					dstHash, err := hasher.HashFile(algo, dstAbsPath)
 					if err != nil {
+						_ = os.Remove(dstAbsPath)
 						return 0, fmt.Errorf("hashing dest after delta: %w", err)
 					}
 					if srcHash != dstHash {
+						_ = os.Remove(dstAbsPath)
 						return 0, fmt.Errorf("checksum mismatch after delta: src %s dest %s", srcHash, dstHash)
 					}
 					_ = dstLocal.Chtimes(fi.RelPath, fi.ModTime)
