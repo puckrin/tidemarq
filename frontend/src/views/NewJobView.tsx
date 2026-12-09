@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Check, ArrowLeft, ArrowRight, ChevronDown } from 'lucide-react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
-import { createJob, updateJob, getJob, listMounts } from '../api/client'
+import { createJob, updateJob, getJob, listMounts, ApiError } from '../api/client'
 import { Button } from '../components/Button'
 import { FilterEditor } from '../components/FilterEditor'
 import { PathPicker } from '../components/PathPicker'
@@ -178,8 +178,14 @@ export function NewJobView({ onNav, editJobId }: Props) {
       toast(isEdit ? `Job "${job.name}" updated.` : `Job "${job.name}" created.`, 'ok')
       onNav('job-detail', job.id)
     },
-    onError: () => toast(isEdit ? 'Failed to update job.' : 'Failed to create job.', 'err'),
+    onError: (err) => {
+      const base = isEdit ? 'Failed to update job.' : 'Failed to create job.'
+      toast(err instanceof ApiError ? `${base} ${err.message}` : base, 'err')
+    },
   })
+
+  // The server's validation message (e.g. "invalid cron_schedule: …"), when it sent one.
+  const saveErrorDetail = save.error instanceof ApiError ? save.error.message : null
 
   if (isEdit && !ready) {
     return <div className="text3" style={{ padding: 24 }}>Loading…</div>
@@ -485,7 +491,8 @@ export function NewJobView({ onNav, editJobId }: Props) {
             <div className="card-title mb16">Step 6 — Review</div>
             {save.isError && (
               <div style={{ color: 'var(--coral-light)', marginBottom: 16, fontSize: 13 }}>
-                {isEdit ? 'Failed to save changes.' : 'Failed to create job.'} Please check your settings and try again.
+                {isEdit ? 'Failed to save changes.' : 'Failed to create job.'}{' '}
+                {saveErrorDetail ?? 'Please check your settings and try again.'}
               </div>
             )}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
