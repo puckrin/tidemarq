@@ -55,7 +55,9 @@ type CreateParams struct {
 	DeltaMinBytes  int64
 	// Filters is the §3.3 ruleset for this job. nil means no filtering.
 	// The service validates the ruleset before persisting it.
-	Filters *filter.Ruleset
+	Filters *filter.Ruleset // QuarantineLocation applies to network-mount destinations:
+	// versions.LocationDestination (default when empty) or LocationLocal.
+	QuarantineLocation string
 }
 
 // UpdateParams holds the fields that may be updated on a job.
@@ -77,7 +79,9 @@ type UpdateParams struct {
 	DeltaBlockSize int64
 	DeltaMinBytes  int64
 	// Filters is the §3.3 ruleset for this job. nil means no filtering.
-	Filters *filter.Ruleset
+	Filters *filter.Ruleset // QuarantineLocation applies to network-mount destinations:
+	// versions.LocationDestination (default when empty) or LocationLocal.
+	QuarantineLocation string
 }
 
 // runContext tracks an in-progress job run.
@@ -100,9 +104,9 @@ type Service struct {
 
 	scheduler *cron.Cron
 
-	mu       sync.Mutex
-	running  map[int64]*runContext
-	cronIDs  map[int64]cron.EntryID // job ID → cron entry ID
+	mu      sync.Mutex
+	running map[int64]*runContext
+	cronIDs map[int64]cron.EntryID // job ID → cron entry ID
 }
 
 // New creates a Service. Call Start to activate scheduling and watching.
@@ -214,27 +218,34 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*db.Job, error) {
 	if _, err := hasher.New(p.HashAlgo); err != nil {
 		return nil, fmt.Errorf("invalid hash_algo %q: must be \"sha256\" or \"blake3\"", p.HashAlgo)
 	}
+	if p.QuarantineLocation == "" {
+		p.QuarantineLocation = versions.LocationDestination
+	}
+	if !versions.ValidLocation(p.QuarantineLocation) {
+		return nil, fmt.Errorf("invalid quarantine_location %q: must be \"destination\" or \"local\"", p.QuarantineLocation)
+	}
 	filtersJSON, err := encodeFilters(p.Filters)
 	if err != nil {
 		return nil, err
 	}
 	j, err := s.db.CreateJob(ctx, db.CreateJobParams{
-		Name:             p.Name,
-		SourcePath:       p.SourcePath,
-		DestinationPath:  p.DestinationPath,
-		SourceMountID:    p.SourceMountID,
-		DestMountID:      p.DestMountID,
-		Mode:             p.Mode,
-		BandwidthLimitKB: p.BandwidthLimitKB,
-		ConflictStrategy: p.ConflictStrategy,
-		CronSchedule:     p.CronSchedule,
-		WatchEnabled:     p.WatchEnabled,
-		FullChecksum:     p.FullChecksum,
-		HashAlgo:         p.HashAlgo,
-		UseDelta:         p.UseDelta,
-		DeltaBlockSize:   p.DeltaBlockSize,
-		DeltaMinBytes:    p.DeltaMinBytes,
-		FiltersJSON:      filtersJSON,
+		Name:               p.Name,
+		SourcePath:         p.SourcePath,
+		DestinationPath:    p.DestinationPath,
+		SourceMountID:      p.SourceMountID,
+		DestMountID:        p.DestMountID,
+		Mode:               p.Mode,
+		BandwidthLimitKB:   p.BandwidthLimitKB,
+		ConflictStrategy:   p.ConflictStrategy,
+		CronSchedule:       p.CronSchedule,
+		WatchEnabled:       p.WatchEnabled,
+		FullChecksum:       p.FullChecksum,
+		HashAlgo:           p.HashAlgo,
+		UseDelta:           p.UseDelta,
+		DeltaBlockSize:     p.DeltaBlockSize,
+		DeltaMinBytes:      p.DeltaMinBytes,
+		FiltersJSON:        filtersJSON,
+		QuarantineLocation: p.QuarantineLocation,
 	})
 	if err != nil {
 		return nil, err
@@ -299,28 +310,35 @@ func (s *Service) Update(ctx context.Context, id int64, p UpdateParams) (*db.Job
 	if _, err := hasher.New(p.HashAlgo); err != nil {
 		return nil, fmt.Errorf("invalid hash_algo %q: must be \"sha256\" or \"blake3\"", p.HashAlgo)
 	}
+	if p.QuarantineLocation == "" {
+		p.QuarantineLocation = versions.LocationDestination
+	}
+	if !versions.ValidLocation(p.QuarantineLocation) {
+		return nil, fmt.Errorf("invalid quarantine_location %q: must be \"destination\" or \"local\"", p.QuarantineLocation)
+	}
 	filtersJSON, err := encodeFilters(p.Filters)
 	if err != nil {
 		return nil, err
 	}
 
 	j, err := s.db.UpdateJob(ctx, id, db.UpdateJobParams{
-		Name:             p.Name,
-		SourcePath:       p.SourcePath,
-		DestinationPath:  p.DestinationPath,
-		SourceMountID:    p.SourceMountID,
-		DestMountID:      p.DestMountID,
-		Mode:             p.Mode,
-		BandwidthLimitKB: p.BandwidthLimitKB,
-		ConflictStrategy: p.ConflictStrategy,
-		CronSchedule:     p.CronSchedule,
-		WatchEnabled:     p.WatchEnabled,
-		FullChecksum:     p.FullChecksum,
-		HashAlgo:         p.HashAlgo,
-		UseDelta:         p.UseDelta,
-		DeltaBlockSize:   p.DeltaBlockSize,
-		DeltaMinBytes:    p.DeltaMinBytes,
-		FiltersJSON:      filtersJSON,
+		Name:               p.Name,
+		SourcePath:         p.SourcePath,
+		DestinationPath:    p.DestinationPath,
+		SourceMountID:      p.SourceMountID,
+		DestMountID:        p.DestMountID,
+		Mode:               p.Mode,
+		BandwidthLimitKB:   p.BandwidthLimitKB,
+		ConflictStrategy:   p.ConflictStrategy,
+		CronSchedule:       p.CronSchedule,
+		WatchEnabled:       p.WatchEnabled,
+		FullChecksum:       p.FullChecksum,
+		HashAlgo:           p.HashAlgo,
+		UseDelta:           p.UseDelta,
+		DeltaBlockSize:     p.DeltaBlockSize,
+		DeltaMinBytes:      p.DeltaMinBytes,
+		FiltersJSON:        filtersJSON,
+		QuarantineLocation: p.QuarantineLocation,
 	})
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, ErrNotFound
@@ -385,6 +403,14 @@ func (s *Service) Pause(ctx context.Context, id int64) error {
 // completed files, the engine automatically skips already-synced files.
 func (s *Service) Resume(ctx context.Context, id int64) error {
 	return s.Run(ctx, id)
+}
+
+// derefMountID returns the mount ID, or 0 for a local path.
+func derefMountID(id *int64) int64 {
+	if id == nil {
+		return 0
+	}
+	return *id
 }
 
 // openJobFS opens the source and destination MountFS for a job.
@@ -506,23 +532,25 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 	}
 
 	result, runErr := s.engine.Run(ctx, engine.Config{
-		JobID:            job.ID,
-		Mode:             job.Mode,
-		ConflictStrategy: job.ConflictStrategy,
-		SourcePath:       job.SourcePath,
-		DestinationPath:  job.DestinationPath,
-		SourceFS:         srcFS,
-		DestFS:           dstFS,
-		BandwidthLimitKB: job.BandwidthLimitKB,
-		FullChecksum:     job.FullChecksum,
-		HashAlgo:         job.HashAlgo,
-		UseDelta:         job.UseDelta,
-		DeltaBlockSize:   int(job.DeltaBlockSize),
-		DeltaMinBytes:    job.DeltaMinBytes,
-		Filters:          filters,
-		PauseCh:          pauseCh,
-		VersionsSvc:      s.versionsSvc,
-		ConflictsSvc:     s.conflictsSvc,
+		JobID:              job.ID,
+		Mode:               job.Mode,
+		ConflictStrategy:   job.ConflictStrategy,
+		SourcePath:         job.SourcePath,
+		DestinationPath:    job.DestinationPath,
+		SourceFS:           srcFS,
+		DestFS:             dstFS,
+		BandwidthLimitKB:   job.BandwidthLimitKB,
+		FullChecksum:       job.FullChecksum,
+		HashAlgo:           job.HashAlgo,
+		UseDelta:           job.UseDelta,
+		DeltaBlockSize:     int(job.DeltaBlockSize),
+		DeltaMinBytes:      job.DeltaMinBytes,
+		Filters:            filters,
+		PauseCh:            pauseCh,
+		VersionsSvc:        s.versionsSvc,
+		ConflictsSvc:       s.conflictsSvc,
+		DestMountID:        derefMountID(job.DestMountID),
+		QuarantineLocation: job.QuarantineLocation,
 		OnFileStart: func(relPath string) {
 			lastScanEventMu.Lock()
 			defer lastScanEventMu.Unlock()

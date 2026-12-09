@@ -4,7 +4,8 @@ import { ToastProvider } from './Toast'
 import { QuarantineCard } from './QuarantineCard'
 import type { QuarantineEntry } from '../api/types'
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (importOriginal) => ({
+  ApiError: (await importOriginal<typeof import('../api/client')>()).ApiError,
   restoreQuarantine:    vi.fn().mockResolvedValue({}),
   deleteQuarantineEntry: vi.fn().mockResolvedValue({}),
 }))

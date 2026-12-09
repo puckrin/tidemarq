@@ -22,15 +22,21 @@ type QuarantineEntry struct {
 	// file was put back to the destination; "deleted" after permanent removal.
 	Status    string     `json:"status"`
 	RemovedAt *time.Time `json:"removed_at,omitempty"`
+	// QuarantineMountID is nil when QuarantinePath is an absolute local path.
+	// When set, QuarantinePath is relative to that mount opened at QuarantineRoot.
+	QuarantineMountID *int64 `json:"quarantine_mount_id,omitempty"`
+	QuarantineRoot    string `json:"-"`
 }
 
 // CreateQuarantineEntry records a newly quarantined file.
 func (db *DB) CreateQuarantineEntry(ctx context.Context, e *QuarantineEntry) (*QuarantineEntry, error) {
 	res, err := db.ExecContext(ctx,
 		`INSERT INTO quarantine_entries
-		     (job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at, status)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+		     (job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at, status,
+		      quarantine_mount_id, quarantine_root)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		e.JobID, e.RelPath, e.QuarantinePath, e.ContentHash, e.HashAlgo, e.SizeBytes, e.DeletedAt, e.ExpiresAt,
+		e.QuarantineMountID, e.QuarantineRoot,
 	)
 	if err != nil {
 		return nil, err
@@ -46,13 +52,13 @@ func (db *DB) CreateQuarantineEntry(ctx context.Context, e *QuarantineEntry) (*Q
 func (db *DB) GetQuarantineEntry(ctx context.Context, id int64) (*QuarantineEntry, error) {
 	row := db.QueryRowContext(ctx,
 		`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
-		        status, removed_at
+		        status, removed_at, quarantine_mount_id, quarantine_root
 		 FROM quarantine_entries WHERE id = ?`, id,
 	)
 	e := &QuarantineEntry{}
 	err := row.Scan(&e.ID, &e.JobID, &e.RelPath, &e.QuarantinePath,
 		&e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.DeletedAt, &e.ExpiresAt,
-		&e.Status, &e.RemovedAt)
+		&e.Status, &e.RemovedAt, &e.QuarantineMountID, &e.QuarantineRoot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -67,13 +73,13 @@ func (db *DB) ListQuarantineEntries(ctx context.Context, jobID int64) ([]*Quaran
 	if jobID != 0 {
 		rows, err = db.QueryContext(ctx,
 			`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
-			        status, removed_at
+			        status, removed_at, quarantine_mount_id, quarantine_root
 			 FROM quarantine_entries WHERE status = 'active' AND job_id = ? ORDER BY deleted_at DESC`, jobID,
 		)
 	} else {
 		rows, err = db.QueryContext(ctx,
 			`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
-			        status, removed_at
+			        status, removed_at, quarantine_mount_id, quarantine_root
 			 FROM quarantine_entries WHERE status = 'active' ORDER BY deleted_at DESC`,
 		)
 	}
@@ -92,13 +98,13 @@ func (db *DB) ListRemovedQuarantineEntries(ctx context.Context, jobID int64) ([]
 	if jobID != 0 {
 		rows, err = db.QueryContext(ctx,
 			`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
-			        status, removed_at
+			        status, removed_at, quarantine_mount_id, quarantine_root
 			 FROM quarantine_entries WHERE status != 'active' AND job_id = ? ORDER BY removed_at DESC`, jobID,
 		)
 	} else {
 		rows, err = db.QueryContext(ctx,
 			`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
-			        status, removed_at
+			        status, removed_at, quarantine_mount_id, quarantine_root
 			 FROM quarantine_entries WHERE status != 'active' ORDER BY removed_at DESC`,
 		)
 	}
@@ -140,47 +146,45 @@ func (db *DB) ClearRemovedQuarantineEntries(ctx context.Context, jobID int64) er
 	return err
 }
 
-// DeleteExpiredQuarantineEntries removes all active quarantine entries whose
-// retention period has elapsed. It returns the quarantine_path of each deleted
-// row so the caller can remove the corresponding files from disk.
-// The SELECT and DELETE execute in a single transaction so no rows can be
-// inserted or modified between the two operations.
-func (db *DB) DeleteExpiredQuarantineEntries(ctx context.Context) ([]string, error) {
-	now := time.Now().UTC()
 
+// ListExpiredQuarantineEntries returns active entries whose retention period
+// has elapsed. It does not delete them: the caller removes each file first and then deletes only the rows whose file
+// is confirmed gone, so an unreachable network mount is retried next sweep
+// instead of leaving an untracked file on the share forever.
+func (db *DB) ListExpiredQuarantineEntries(ctx context.Context) ([]*QuarantineEntry, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT id, job_id, rel_path, quarantine_path, sha256, hash_algo, size_bytes, deleted_at, expires_at,
+		        status, removed_at, quarantine_mount_id, quarantine_root
+		 FROM quarantine_entries WHERE status = 'active' AND expires_at <= ?`, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanQuarantineRows(rows)
+}
+
+// DeleteQuarantineEntries permanently removes the given quarantine records in
+// a single transaction.
+func (db *DB) DeleteQuarantineEntries(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
-
-	rows, err := tx.QueryContext(ctx,
-		`SELECT quarantine_path FROM quarantine_entries
-		 WHERE status = 'active' AND expires_at <= ?`, now)
+	stmt, err := tx.PrepareContext(ctx, `DELETE FROM quarantine_entries WHERE id = ?`)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var paths []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			rows.Close()
-			return nil, err
+	defer stmt.Close()
+	for _, id := range ids {
+		if _, err := stmt.ExecContext(ctx, id); err != nil {
+			return err
 		}
-		paths = append(paths, p)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM quarantine_entries WHERE status = 'active' AND expires_at <= ?`, now,
-	); err != nil {
-		return nil, err
-	}
-
-	return paths, tx.Commit()
+	return tx.Commit()
 }
 
 func scanQuarantineRows(rows *sql.Rows) ([]*QuarantineEntry, error) {
@@ -189,7 +193,7 @@ func scanQuarantineRows(rows *sql.Rows) ([]*QuarantineEntry, error) {
 		e := &QuarantineEntry{}
 		if err := rows.Scan(&e.ID, &e.JobID, &e.RelPath, &e.QuarantinePath,
 			&e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.DeletedAt, &e.ExpiresAt,
-			&e.Status, &e.RemovedAt); err != nil {
+			&e.Status, &e.RemovedAt, &e.QuarantineMountID, &e.QuarantineRoot); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

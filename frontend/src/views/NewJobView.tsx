@@ -31,6 +31,7 @@ interface FormState {
   hash_algo: 'sha256' | 'blake3'
   use_delta: boolean
   filters: FilterRuleset
+  quarantine_location: Job['quarantine_location']
 }
 
 const EMPTY_FILTERS: FilterRuleset = { exclude_hidden: false, rules: [] }
@@ -48,6 +49,7 @@ const INIT: FormState = {
   hash_algo: 'blake3',
   use_delta: false,
   filters: EMPTY_FILTERS,
+  quarantine_location: 'destination',
 }
 
 function summariseFilters(rs: FilterRuleset): string {
@@ -71,6 +73,7 @@ function jobToForm(j: Job): FormState {
     hash_algo:          (j.hash_algo ?? 'blake3') as 'sha256' | 'blake3',
     use_delta:          j.use_delta ?? false,
     filters:            j.filters ?? EMPTY_FILTERS,
+    quarantine_location: j.quarantine_location ?? 'destination',
   }
 }
 
@@ -169,6 +172,7 @@ export function NewJobView({ onNav, editJobId }: Props) {
         hash_algo:          form.hash_algo,
         use_delta:          form.use_delta,
         filters:            filtersPayload,
+        quarantine_location: form.quarantine_location,
       }
       return isEdit ? updateJob(editJobId!, payload) : createJob(payload)
     },
@@ -337,6 +341,60 @@ export function NewJobView({ onNav, editJobId }: Props) {
                   : 'How to handle files modified on both sides simultaneously.'}
               </div>
             </div>
+            {form.mode === 'one-way-mirror' && form.dest.mountId != null && (
+              <div className="fg" style={{ marginBottom: 0, marginTop: 16 }}>
+                <label className="fl">Quarantine location</label>
+                <select
+                  className="fs"
+                  value={form.quarantine_location}
+                  onChange={e => set({ quarantine_location: e.target.value as Job['quarantine_location'] })}
+                >
+                  <option value="destination">On the destination share</option>
+                  <option value="local">On the tidemarq server</option>
+                </select>
+                {form.quarantine_location === 'destination' ? (
+                  <div className="fhint">
+                    Recommended. When a file is deleted from the source, its copy on the share is moved into a hidden
+                    {' '}<span className="mono">.tidemarq-quarantine</span> folder on the same share. This is instant,
+                    whatever the file size. Quarantined files keep using space on the share until the soft delete
+                    retention period ends.
+                  </div>
+                ) : (
+                  <>
+                    <div className="fhint">
+                      When a file is deleted from the source, tidemarq downloads its copy from the share to this server,
+                      checks it, and only then removes it from the share. Restoring uploads it back. The share never
+                      holds quarantined files.
+                    </div>
+                    <div className="warn-box" role="note" data-testid="local-quarantine-warning">
+                      <strong>⚠ Use with care</strong>
+                      <ul>
+                        <li>
+                          <strong>Every deletion is a full download.</strong> Removing a large folder on the source means
+                          transferring all of it from the share before the run can finish.
+                        </li>
+                        <li>
+                          <strong>It uses this server's disk.</strong> Quarantined files sit in tidemarq's data folder
+                          until the soft delete retention period ends (Settings). If that disk fills up, every job and
+                          tidemarq's own database are affected, not just this one.
+                        </li>
+                        <li>
+                          <strong>Restores are uploads.</strong> Getting a file back copies it over the network again.
+                        </li>
+                        <li>
+                          <strong>Outside the share's own protection.</strong> Snapshots or backups of the share will not
+                          include files quarantined here.
+                        </li>
+                      </ul>
+                      <div style={{ marginTop: 6 }}>
+                        Choose this only if the share has no space to spare or other people or apps must not see a
+                        quarantine folder. Otherwise keep quarantine on the share.
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -506,6 +564,9 @@ export function NewJobView({ onNav, editJobId }: Props) {
                 ['Destination',      <span className="mono fs12">{pathLabel(form.dest, mounts)}</span>],
                 ['Mode',             form.mode.replace(/-/g, ' ')],
                 ...(form.mode === 'two-way' ? [['Conflict strategy', form.conflict_strategy.replace(/-/g, ' ')] as [string, React.ReactNode]] : []),
+                ...(form.mode === 'one-way-mirror' && form.dest.mountId != null
+                  ? [['Quarantine', form.quarantine_location === 'destination' ? 'On the destination share' : 'On the tidemarq server'] as [string, React.ReactNode]]
+                  : []),
                 ['FS watch',         effectiveWatch ? 'Enabled' : watchDisabled ? 'Disabled (network mount)' : 'Disabled'],
                 ['Cron schedule',    form.cron_schedule || 'None'],
                 ['Bandwidth limit',  form.bandwidth_limit_kb > 0 ? `${form.bandwidth_limit_kb} KB/s` : 'Unlimited'],

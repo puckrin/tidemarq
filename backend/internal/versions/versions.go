@@ -27,6 +27,9 @@ const quarantineDirName = ".tidemarq-quarantine"
 type Service struct {
 	db          *db.DB
 	versionsDir string
+	// Set by ConfigureMounts; nil/empty disables network-mount quarantine.
+	mounts             MountOpener
+	localQuarantineDir string
 }
 
 // New creates a new versions Service.
@@ -209,14 +212,12 @@ func (s *Service) GetQuarantineEntry(ctx context.Context, id int64) (*db.Quarant
 // destination. Since the quarantine lives inside the destination directory, this is
 // again a same-filesystem rename — no data is copied.
 func (s *Service) RestoreQuarantine(ctx context.Context, id int64, destBasePath string) error {
-	e, err := s.GetQuarantineEntry(ctx, id)
-	if err != nil {
-		return err
-	}
-	if time.Now().UTC().After(e.ExpiresAt) {
-		return fmt.Errorf("quarantine entry %d has expired", id)
-	}
+	return s.RestoreQuarantineTo(ctx, id, Destination{Path: destBasePath})
+}
 
+// restoreLocal restores an entry whose quarantined copy and destination are
+// both on the local filesystem.
+func (s *Service) restoreLocal(ctx context.Context, e *db.QuarantineEntry, destBasePath string) error {
 	destPath := filepath.Join(destBasePath, filepath.FromSlash(e.RelPath))
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
@@ -233,29 +234,16 @@ func (s *Service) RestoreQuarantine(ctx context.Context, id int64, destBasePath 
 
 	// Clean up empty subdirectories in the quarantine tree, including the
 	// .tidemarq-quarantine root itself if it is now empty.
-	pruneEmptyDirs(filepath.Dir(e.QuarantinePath), destBasePath)
+	pruneEmptyDirs(filepath.Dir(e.QuarantinePath), s.localPruneRoot(e, destBasePath))
 
-	return s.db.MarkQuarantineRemoved(ctx, id, "restored")
+	return s.db.MarkQuarantineRemoved(ctx, e.ID, "restored")
 }
 
 // DeleteQuarantine permanently removes the quarantined file from disk and marks the
 // DB record as deleted (keeping it for the "recently removed" history list).
 // destBasePath is the job's destination root, used to bound the empty-dir cleanup.
 func (s *Service) DeleteQuarantine(ctx context.Context, id int64, destBasePath string) error {
-	e, err := s.GetQuarantineEntry(ctx, id)
-	if err != nil {
-		return err
-	}
-	// Remove the file; ignore "not found" — it may have already been cleaned up.
-	if err := os.Remove(e.QuarantinePath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("deleting quarantined file: %w", err)
-	}
-
-	// Clean up empty subdirectories in the quarantine tree, including the
-	// .tidemarq-quarantine root itself if it is now empty.
-	pruneEmptyDirs(filepath.Dir(e.QuarantinePath), destBasePath)
-
-	return s.db.MarkQuarantineRemoved(ctx, id, "deleted")
+	return s.DeleteQuarantineFrom(ctx, id, Destination{Path: destBasePath})
 }
 
 // ListRemovedQuarantine returns quarantine entries that have been restored or deleted,
@@ -270,21 +258,6 @@ func (s *Service) ClearRemovedQuarantine(ctx context.Context, jobID int64) error
 	return s.db.ClearRemovedQuarantineEntries(ctx, jobID)
 }
 
-// ExpireQuarantine removes all active quarantine entries whose retention period
-// has elapsed, deleting both the database records and the files on disk.
-// File removals are best-effort: a missing quarantine file is not an error.
-// Call this on a schedule (e.g. once per day or at job start) to enforce the
-// configured quarantine retention policy.
-func (s *Service) ExpireQuarantine(ctx context.Context) error {
-	paths, err := s.db.DeleteExpiredQuarantineEntries(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range paths {
-		_ = os.Remove(p) // best-effort: file may already be gone
-	}
-	return nil
-}
 
 // pruneEmptyDirs removes dir and each empty ancestor up to (but not including)
 // root, walking bottom-up. It stops as soon as a non-empty directory is found

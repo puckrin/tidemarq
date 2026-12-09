@@ -37,6 +37,9 @@ type jobRequest struct {
 	// existing ruleset (matches how every other field on this endpoint
 	// works — the request body is the full intended state, not a patch).
 	Filters *filter.Ruleset `json:"filters,omitempty"`
+	// QuarantineLocation applies to mirror jobs whose destination is a network
+	// mount: "destination" (default) or "local". Ignored for local destinations.
+	QuarantineLocation string `json:"quarantine_location,omitempty"`
 }
 
 // jobResponse mirrors db.Job for the API surface but exposes the persisted
@@ -107,22 +110,23 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, err := s.jobsSvc.Create(r.Context(), jobs.CreateParams{
-		Name:             req.Name,
-		SourcePath:       req.SourcePath,
-		DestinationPath:  req.DestinationPath,
-		SourceMountID:    req.SourceMountID,
-		DestMountID:      req.DestMountID,
-		Mode:             req.Mode,
-		BandwidthLimitKB: req.BandwidthLimitKB,
-		ConflictStrategy: req.ConflictStrategy,
-		CronSchedule:     req.CronSchedule,
-		WatchEnabled:   req.WatchEnabled,
-		FullChecksum:   req.FullChecksum,
-		HashAlgo:       req.HashAlgo,
-		UseDelta:       req.UseDelta,
-		DeltaBlockSize: req.DeltaBlockSize,
-		DeltaMinBytes:  req.DeltaMinBytes,
-		Filters:        req.Filters,
+		Name:               req.Name,
+		SourcePath:         req.SourcePath,
+		DestinationPath:    req.DestinationPath,
+		SourceMountID:      req.SourceMountID,
+		DestMountID:        req.DestMountID,
+		Mode:               req.Mode,
+		BandwidthLimitKB:   req.BandwidthLimitKB,
+		ConflictStrategy:   req.ConflictStrategy,
+		CronSchedule:       req.CronSchedule,
+		WatchEnabled:       req.WatchEnabled,
+		FullChecksum:       req.FullChecksum,
+		HashAlgo:           req.HashAlgo,
+		UseDelta:           req.UseDelta,
+		DeltaBlockSize:     req.DeltaBlockSize,
+		DeltaMinBytes:      req.DeltaMinBytes,
+		Filters:            req.Filters,
+		QuarantineLocation: req.QuarantineLocation,
 	})
 	if err != nil {
 		if errors.Is(err, jobs.ErrNameConflict) {
@@ -170,22 +174,23 @@ func (s *Server) handleUpdateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	job, err := s.jobsSvc.Update(r.Context(), id, jobs.UpdateParams{
-		Name:             req.Name,
-		SourcePath:       req.SourcePath,
-		DestinationPath:  req.DestinationPath,
-		SourceMountID:    req.SourceMountID,
-		DestMountID:      req.DestMountID,
-		Mode:             req.Mode,
-		BandwidthLimitKB: req.BandwidthLimitKB,
-		ConflictStrategy: req.ConflictStrategy,
-		CronSchedule:     req.CronSchedule,
-		WatchEnabled:   req.WatchEnabled,
-		FullChecksum:   req.FullChecksum,
-		HashAlgo:       req.HashAlgo,
-		UseDelta:       req.UseDelta,
-		DeltaBlockSize: req.DeltaBlockSize,
-		DeltaMinBytes:  req.DeltaMinBytes,
-		Filters:        req.Filters,
+		Name:               req.Name,
+		SourcePath:         req.SourcePath,
+		DestinationPath:    req.DestinationPath,
+		SourceMountID:      req.SourceMountID,
+		DestMountID:        req.DestMountID,
+		Mode:               req.Mode,
+		BandwidthLimitKB:   req.BandwidthLimitKB,
+		ConflictStrategy:   req.ConflictStrategy,
+		CronSchedule:       req.CronSchedule,
+		WatchEnabled:       req.WatchEnabled,
+		FullChecksum:       req.FullChecksum,
+		HashAlgo:           req.HashAlgo,
+		UseDelta:           req.UseDelta,
+		DeltaBlockSize:     req.DeltaBlockSize,
+		DeltaMinBytes:      req.DeltaMinBytes,
+		Filters:            req.Filters,
+		QuarantineLocation: req.QuarantineLocation,
 	})
 	if err != nil {
 		if errors.Is(err, jobs.ErrNotFound) {
@@ -287,4 +292,3 @@ func (s *Server) handleResumeJob(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusAccepted)
 }
-

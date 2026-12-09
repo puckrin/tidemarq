@@ -99,6 +99,13 @@ type Config struct {
 	PauseCh          <-chan struct{}   // closed or sent on to request a graceful pause
 	VersionsSvc      *versions.Service // may be nil; used to snapshot before overwrite
 	ConflictsSvc     *conflicts.Service // may be nil; used to record conflicts
+	// DestMountID is the mount DestFS was opened from (0 for local destinations).
+	// Required for mirror mode against a network mount so quarantined files can
+	// be found again for restore and expiry.
+	DestMountID int64
+	// QuarantineLocation is where mirror-mode deletions go on a network-mount
+	// destination: versions.LocationDestination (default) or LocationLocal.
+	QuarantineLocation string
 }
 
 // Progress is emitted after each file is processed during a run, and periodically
@@ -272,14 +279,12 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 	srcFS, dstFS := resolveFS(cfg)
 
 	// Mirror mode deletes destination files that no longer exist on source.
-	// Those deletions must be recoverable (soft delete to quarantine), and
-	// the engine's quarantine implementation writes to a local
-	// .tidemarq-quarantine/ directory via the versions service. There is no
-	// equivalent for SFTP/SMB destinations yet, and the dest-only branch
-	// below would otherwise hard-delete the file. Refuse the job up front
-	// rather than irrecoverably deleting user data.
-	if _, isLocal := dstFS.(*mountfs.LocalFS); !isLocal {
-		return nil, fmt.Errorf("mirror mode is not supported against a non-local destination: soft-delete requires a local quarantine directory")
+	// Those deletions must be recoverable (soft delete to quarantine). For a
+	// network mount the quarantine record has to name the mount so restore
+	// and expiry can reach the file later; refuse rather than guess.
+	localDst, isLocalDst := dstFS.(*mountfs.LocalFS)
+	if !isLocalDst && cfg.DestMountID == 0 {
+		return nil, fmt.Errorf("mirror mode against a network destination requires its mount ID for quarantine")
 	}
 
 	srcFiles, err := scanFS(ctx, srcFS, cfg.Workers, cfg.Filters, scanReporter(cfg))
@@ -392,17 +397,29 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 			// source pass. Skip entirely to avoid double-counting.
 			continue
 		}
-		// Destination is guaranteed to be *mountfs.LocalFS here: the guard at
-		// the top of runMirror refuses non-local destinations because there
-		// is no remote-quarantine implementation yet, and this branch would
-		// otherwise hard-delete the file. Soft delete is a CLAUDE.md rule.
-		localDst := dstFS.(*mountfs.LocalFS)
+		// Soft delete only (CLAUDE.md rule): without a versions service the
+		// file is left in place and reported, never removed.
 		if cfg.VersionsSvc == nil {
 			result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: versions service not configured")})
 		} else {
-			destPath := filepath.Join(localDst.Root(), filepath.FromSlash(destFi.RelPath))
-			if _, err := cfg.VersionsSvc.Quarantine(ctx, cfg.JobID, destFi.RelPath, destPath, localDst.Root(), effectiveAlgo(cfg)); err != nil {
-				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: %w", err)})
+			var qErr error
+			if isLocalDst {
+				destPath := filepath.Join(localDst.Root(), filepath.FromSlash(destFi.RelPath))
+				_, qErr = cfg.VersionsSvc.Quarantine(ctx, cfg.JobID, destFi.RelPath, destPath, localDst.Root(), effectiveAlgo(cfg))
+			} else {
+				_, qErr = cfg.VersionsSvc.QuarantineFS(ctx, versions.FSQuarantineParams{
+					JobID:       cfg.JobID,
+					RelPath:     destFi.RelPath,
+					DestFS:      dstFS,
+					DestMountID: cfg.DestMountID,
+					DestRoot:    cfg.DestinationPath,
+					Location:    cfg.QuarantineLocation,
+					Algo:        effectiveAlgo(cfg),
+					KnownHash:   e.trustedManifestHash(ctx, cfg, destFi),
+				})
+			}
+			if qErr != nil {
+				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: %w", qErr)})
 			} else {
 				result.Quarantined++
 				_ = e.manifest.Delete(ctx, cfg.JobID, destFi.RelPath)
@@ -1299,6 +1316,23 @@ func tryDeltaTransfer(cfg Config, srcAbsPath, dstAbsPath string) (int64, bool, e
 // effectiveAlgo returns the hash algorithm for cfg, defaulting to hasher.Default
 // when HashAlgo is empty. This ensures backward compatibility with configs created
 // before HashAlgo was added.
+// trustedManifestHash returns the manifest's content hash for a destination
+// file when its size and mtime still match what was last synced, so a remote
+// quarantine can skip re-reading the file over the network. Returns "" when
+// the file must be hashed (no entry, metadata changed, different algorithm,
+// or FullChecksum requested).
+func (e *Engine) trustedManifestHash(ctx context.Context, cfg Config, fi FileInfo) string {
+	if cfg.FullChecksum {
+		return ""
+	}
+	m, err := e.manifest.Get(ctx, cfg.JobID, fi.RelPath)
+	if err != nil || m == nil || m.HashAlgo != effectiveAlgo(cfg) || m.SizeBytes != fi.Size ||
+		!m.ModTime.Truncate(time.Second).Equal(fi.ModTime.Truncate(time.Second)) {
+		return ""
+	}
+	return m.ContentHash
+}
+
 func effectiveAlgo(cfg Config) string {
 	if cfg.HashAlgo == "" {
 		return hasher.Default

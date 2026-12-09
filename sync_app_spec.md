@@ -40,7 +40,7 @@ tidemarq consists of the following components, distributed as a single Docker Co
 
 **Database.** An embedded SQLite instance (default) or external PostgreSQL instance (optional, for higher-concurrency deployments). Stores job configuration, file manifests, version metadata, audit logs, and user accounts.
 
-**Metadata store.** A structured file store on local disk holding version history snapshots and soft-deleted files. Managed exclusively by the sync server.
+**Metadata store.** A structured file store on local disk holding version history snapshots, and soft-deleted files from network-mount jobs configured to quarantine on the tidemarq server (§3.7). Managed exclusively by the sync server.
 
 ### 2.2 Deployment
 
@@ -162,7 +162,10 @@ Conflicts not resolved within a configurable grace period (default: 30 days) sha
 
 When a file is deleted from the source in one-way mirror mode, or from either side in two-way mode, the file is not immediately purged from the destination. Instead:
 
-- The file is moved to a per-job quarantine area within the metadata store.
+- The file is moved to a per-job quarantine area. For a local-filesystem destination this is a hidden `.tidemarq-quarantine/` folder inside the destination root.
+- For a network-mount destination (SMB/SFTP), the quarantine location is chosen per job:
+  - **On the destination** (default) — the file is moved into `.tidemarq-quarantine/` on the mount itself. This is a rename on the remote server, so no data crosses the network, but quarantined files use space on the share until they expire.
+  - **On the tidemarq server** — the file is copied into the metadata store on local disk, verified by hash, and only then removed from the mount. The share stays clean, at the cost of a full download per deletion.
 - It remains there for a configurable retention period (default: 14 days).
 - It may be restored via the UI at any time during the retention period.
 - After the retention period expires, it is permanently deleted.
@@ -341,4 +344,4 @@ All settings are configurable via environment variables or the `tidemarq.yaml` c
 | Soft delete | The act of moving a deleted file to quarantine rather than permanently removing it. |
 | Delta sync | A transfer method that sends only the changed portions of a file rather than the entire file. |
 | Network mount | A named remote filesystem location (SMB, NFS, or SFTP) configured in tidemarq and available as a path in job configuration. |
-| Metadata store | The on-disk area managed by tidemarq for version history snapshots and soft-deleted files. |
+| Metadata store | The on-disk area managed by tidemarq for version history snapshots and, where configured, soft-deleted files from network-mount jobs. |

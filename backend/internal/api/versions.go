@@ -139,7 +139,8 @@ func (s *Server) handleDeleteQuarantine(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := s.versionsSvc.DeleteQuarantine(r.Context(), id, job.DestinationPath); err != nil {
+	dest := versions.Destination{Path: job.DestinationPath, MountID: job.DestMountID}
+	if err := s.versionsSvc.DeleteQuarantineFrom(r.Context(), id, dest); err != nil {
 		if errors.Is(err, versions.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "quarantine entry not found", "not_found")
 			return
@@ -175,7 +176,12 @@ func (s *Server) handleRestoreQuarantine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := s.versionsSvc.RestoreQuarantine(r.Context(), id, job.DestinationPath); err != nil {
+	dest := versions.Destination{Path: job.DestinationPath, MountID: job.DestMountID}
+	if err := s.versionsSvc.RestoreQuarantineTo(r.Context(), id, dest); err != nil {
+		if errors.Is(err, versions.ErrRestoreTargetExists) {
+			writeError(w, http.StatusConflict, err.Error(), "conflict")
+			return
+		}
 		log.Printf("restore quarantine %d: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "failed to restore quarantine entry", "internal_error")
 		return

@@ -82,6 +82,7 @@ func run(configPath string) error {
 	conflictsSvc := conflicts.New(database)
 	versionsSvc := versions.New(database, versionsDir)
 	mountsSvc := mounts.New(database, cfg.Credentials.AESSecret)
+	versionsSvc.ConfigureMounts(mountsSvc, filepath.Join(dataDir, "quarantine"))
 	auditSvc := audit.New(database)
 	jobsSvc := jobs.New(database, syncEngine, hub, watcher, versionsSvc, conflictsSvc, mountsSvc, auditSvc)
 

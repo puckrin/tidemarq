@@ -34,6 +34,10 @@ type Job struct {
 	// via a response wrapper that exposes a parsed `filters` object rather
 	// than the raw blob.
 	FiltersJSON      string     `json:"-"`
+	// QuarantineLocation is where mirror-mode deletions go when the destination
+	// is a network mount: "destination" (on the mount) or "local" (tidemarq's
+	// data dir). Ignored for local-filesystem destinations.
+	QuarantineLocation string     `json:"quarantine_location"`
 	LastRunAt        *time.Time `json:"last_run_at,omitempty"`
 	LastError        *string    `json:"last_error,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
@@ -61,6 +65,8 @@ type CreateJobParams struct {
 	// with "{}" on insert so the column default is honoured even when callers
 	// don't supply a value.
 	FiltersJSON      string
+	// QuarantineLocation: "destination" or "local". Empty means "destination".
+	QuarantineLocation string
 }
 
 // UpdateJobParams holds the fields that may be updated on a job.
@@ -83,6 +89,8 @@ type UpdateJobParams struct {
 	// FiltersJSON is the JSON-encoded filter.Ruleset. Empty string is replaced
 	// with "{}" so an Update can't accidentally wipe the column.
 	FiltersJSON      string
+	// QuarantineLocation: "destination" or "local". Empty means "destination".
+	QuarantineLocation string
 }
 
 // JobNameExists reports whether a job with name already exists. Pass excludeID > 0
@@ -110,10 +118,13 @@ func (db *DB) CreateJob(ctx context.Context, p CreateJobParams) (*Job, error) {
 	if p.FiltersJSON == "" {
 		p.FiltersJSON = "{}"
 	}
+	if p.QuarantineLocation == "" {
+		p.QuarantineLocation = "destination"
+	}
 	res, err := db.ExecContext(ctx,
-		`INSERT INTO jobs (name, source_path, destination_path, source_mount_id, dest_mount_id, mode, bandwidth_limit_kb, conflict_strategy, cron_schedule, watch_enabled, full_checksum, hash_algo, use_delta, delta_block_size, delta_min_bytes, filters_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.SourcePath, p.DestinationPath, p.SourceMountID, p.DestMountID, p.Mode, p.BandwidthLimitKB, p.ConflictStrategy, p.CronSchedule, p.WatchEnabled, p.FullChecksum, p.HashAlgo, p.UseDelta, p.DeltaBlockSize, p.DeltaMinBytes, p.FiltersJSON,
+		`INSERT INTO jobs (name, source_path, destination_path, source_mount_id, dest_mount_id, mode, bandwidth_limit_kb, conflict_strategy, cron_schedule, watch_enabled, full_checksum, hash_algo, use_delta, delta_block_size, delta_min_bytes, filters_json, quarantine_location)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.SourcePath, p.DestinationPath, p.SourceMountID, p.DestMountID, p.Mode, p.BandwidthLimitKB, p.ConflictStrategy, p.CronSchedule, p.WatchEnabled, p.FullChecksum, p.HashAlgo, p.UseDelta, p.DeltaBlockSize, p.DeltaMinBytes, p.FiltersJSON, p.QuarantineLocation,
 	)
 	if err != nil {
 		return nil, err
@@ -130,7 +141,7 @@ func (db *DB) GetJobByID(ctx context.Context, id int64) (*Job, error) {
 	row := db.QueryRowContext(ctx,
 		`SELECT id, name, source_path, destination_path, source_mount_id, dest_mount_id, mode, status, bandwidth_limit_kb,
 		        conflict_strategy, cron_schedule, watch_enabled, full_checksum, hash_algo, use_delta, delta_block_size, delta_min_bytes,
-		        filters_json, last_run_at, last_error, created_at, updated_at
+		        filters_json, quarantine_location, last_run_at, last_error, created_at, updated_at
 		 FROM jobs WHERE id = ?`, id,
 	)
 	return scanJobFrom(row)
@@ -141,7 +152,7 @@ func (db *DB) ListJobs(ctx context.Context) ([]*Job, error) {
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, name, source_path, destination_path, source_mount_id, dest_mount_id, mode, status, bandwidth_limit_kb,
 		        conflict_strategy, cron_schedule, watch_enabled, full_checksum, hash_algo, use_delta, delta_block_size, delta_min_bytes,
-		        filters_json, last_run_at, last_error, created_at, updated_at
+		        filters_json, quarantine_location, last_run_at, last_error, created_at, updated_at
 		 FROM jobs ORDER BY name`,
 	)
 	if err != nil {
@@ -168,17 +179,20 @@ func (db *DB) UpdateJob(ctx context.Context, id int64, p UpdateJobParams) (*Job,
 	if p.FiltersJSON == "" {
 		p.FiltersJSON = "{}"
 	}
+	if p.QuarantineLocation == "" {
+		p.QuarantineLocation = "destination"
+	}
 	_, err := db.ExecContext(ctx,
 		`UPDATE jobs SET name = ?, source_path = ?, destination_path = ?, source_mount_id = ?, dest_mount_id = ?,
 		                 mode = ?, bandwidth_limit_kb = ?, conflict_strategy = ?, cron_schedule = ?, watch_enabled = ?,
 		                 full_checksum = ?, hash_algo = ?, use_delta = ?, delta_block_size = ?, delta_min_bytes = ?,
-		                 filters_json = ?,
+		                 filters_json = ?, quarantine_location = ?,
 		                 updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
 		p.Name, p.SourcePath, p.DestinationPath, p.SourceMountID, p.DestMountID,
 		p.Mode, p.BandwidthLimitKB, p.ConflictStrategy, p.CronSchedule, p.WatchEnabled,
 		p.FullChecksum, p.HashAlgo, p.UseDelta, p.DeltaBlockSize, p.DeltaMinBytes,
-		p.FiltersJSON, id,
+		p.FiltersJSON, p.QuarantineLocation, id,
 	)
 	if err != nil {
 		return nil, err
@@ -231,7 +245,7 @@ func scanJobFrom(s jobScanner) (*Job, error) {
 		&j.ID, &j.Name, &j.SourcePath, &j.DestinationPath, &j.SourceMountID, &j.DestMountID,
 		&j.Mode, &j.Status, &j.BandwidthLimitKB, &j.ConflictStrategy, &j.CronSchedule,
 		&watchEnabled, &fullChecksum, &j.HashAlgo, &useDelta, &j.DeltaBlockSize, &j.DeltaMinBytes,
-		&j.FiltersJSON, &j.LastRunAt, &j.LastError, &j.CreatedAt, &j.UpdatedAt,
+		&j.FiltersJSON, &j.QuarantineLocation, &j.LastRunAt, &j.LastError, &j.CreatedAt, &j.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

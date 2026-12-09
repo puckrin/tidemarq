@@ -114,7 +114,17 @@ The backend serves the built frontend from `frontend/dist/` in production. In de
 - All sync operations must be idempotent. Running a job twice with no file changes must produce zero mutations and zero errors.
 - Never mutate the destination without first updating the file manifest transactionally. A crash mid-sync must leave the system in a consistent, resumable state — not a corrupt one.
 - File integrity checks use BLAKE3 by default; SHA-256 is supported per job for compatibility. Verify after transfer, not before.
-- Soft delete always: never hard-delete a file from the destination directly. Move it to quarantine first.
+- Soft delete always: never hard-delete a file from the destination directly. Move it to quarantine first. This applies to network-mount destinations too — see "Quarantine location" below.
+
+**Quarantine location (decided Dec 2026)**
+- Local-filesystem destinations always quarantine in-tree: `<dest>/.tidemarq-quarantine/<relPath>/<unix_nano>`.
+- Network-mount destinations (SMB/SFTP) use the per-job `quarantine_location` setting:
+  - `destination` (**default**) — `MountFS.Rename` into `.tidemarq-quarantine/` on the mount. Zero-copy, so it stays fast for large files, but it uses space on the share until retention expires.
+  - `local` — streamed into `<data_dir>/quarantine/<job_id>/…`, hash-verified, recorded in the DB, and only then removed from the mount. The share stays clean, but every deletion costs a full download.
+- Why per-job rather than one fixed choice: tidemarq syncs all kinds of content, not just media. Neither trade-off (space on the share vs. network cost per delete) is right for every job, so the user chooses, with the zero-copy option as the default.
+- A quarantine record says where the file lives: `quarantine_mount_id` NULL means `quarantine_path` is an absolute local path; non-NULL means it is relative to that mount opened at `quarantine_root`. There is deliberately no foreign key, so a deleted mount can never be misread as a local path.
+- Remote restores never overwrite an existing file (`versions.ErrRestoreTargetExists` → HTTP 409). The expiry sweep keeps the record of an unreachable mount's file and retries it on the next sweep, rather than orphaning the file on the share.
+- All quarantine I/O goes through `internal/versions` (`QuarantineFS`, `RestoreQuarantineTo`, `DeleteQuarantineFrom`, `ExpireQuarantine`). The engine calls into it and never deletes destination files itself.
 
 **Concurrency**
 - Directory scanning is parallelised across subdirectories using goroutines with a bounded worker pool. Do not scan serially.
@@ -212,7 +222,7 @@ The following describes the current implemented state of the application. Use th
 - Conflict detection compares source hash, destination hash, and last-synced hash; a file changed on both sides since the last sync is a conflict
 - `ask-user` strategy: destination copy renamed with `.conflict.<timestamp>` suffix; source version written; no auto-resolution
 - Auto-resolution strategies implemented: `newest-wins`, `largest-wins`, `source-wins`, `destination-wins`
-- Deleted files in mirror or two-way mode move to quarantine (`.tidemarq-quarantine/`), never permanently deleted
+- Deleted files in mirror or two-way mode move to quarantine (`.tidemarq-quarantine/`), never permanently deleted. Mirror mode to SMB/SFTP destinations quarantines either on the share (default) or on the tidemarq server, chosen per job (see "Quarantine location")
 - Quarantine entries tracked in DB with configurable retention (default 30 days); restorable via `/api/v1/quarantine/{id}/restore`
 - Previous file versions snapshotted before each overwrite to `<data_dir>/versions/<jobID>/<relPath>/`; restorable via `/api/v1/versions/{id}/restore`
 
@@ -234,6 +244,7 @@ The following describes the current implemented state of the application. Use th
 
 - Named SMB mounts: configurable, connectivity-testable, usable as job source or destination
 - Named SFTP mounts: password or SSH key auth; usable as job source or destination
+- `one-way-mirror` works against SMB/SFTP destinations. The New Job wizard shows a "Quarantine location" choice when mode is mirror and the destination is a mount (migration `023_quarantine_location`)
 - Mount credentials encrypted at rest with AES-256-GCM (`internal/crypt`)
 - Audit log searchable and filterable by job, event type, and date range via `/api/v1/audit`
 - Audit log export as CSV and JSON

@@ -52,6 +52,8 @@ export interface Job {
   delta_min_bytes: number
   /** §3.3 file-filtering ruleset; absent when no rules and ExcludeHidden=false. */
   filters?: FilterRuleset
+  /** Where mirror-mode deletions go when the destination is a network mount. */
+  quarantine_location: 'destination' | 'local'
   last_run_at: string | null
   last_error: string | null
   created_at: string

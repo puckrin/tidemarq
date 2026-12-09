@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { RotateCcw, Trash2 } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
-import { restoreQuarantine, deleteQuarantineEntry } from '../api/client'
+import { restoreQuarantine, deleteQuarantineEntry, ApiError } from '../api/client'
 import { Button } from './Button'
 import { Modal } from './Modal'
 import { useToast } from './Toast'
@@ -41,7 +41,8 @@ export function QuarantineCard({ entries, onChanged }: Props) {
   const restore = useMutation({
     mutationFn: (id: number) => restoreQuarantine(id),
     onSuccess: () => { onChanged(); toast('File restored to destination.', 'ok') },
-    onError:   () => toast('Failed to restore file.', 'err'),
+    // A 409 from a network-mount restore explains why (e.g. a file already exists there).
+    onError:   (err) => toast(err instanceof ApiError ? `Failed to restore file: ${err.message}` : 'Failed to restore file.', 'err'),
   })
 
   const purge = useMutation({
