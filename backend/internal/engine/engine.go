@@ -679,15 +679,16 @@ func (e *Engine) runTwoWay(ctx context.Context, cfg Config) (*Result, error) {
 			// deleted vs destination modified) and must surface in the queue —
 			// silently moving the user's edit to quarantine would be destructive.
 			destState, statErr := conflicts.StatFile(destPath, algo)
-			if statErr != nil {
+			switch {
+			case statErr != nil:
 				result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: statErr})
-			} else if destState.ContentHash != entry.ContentHash {
+			case destState.ContentHash != entry.ContentHash:
 				result.Conflicts++
 				if cfg.ConflictsSvc != nil {
 					srcDeleted := conflicts.FileState{HashAlgo: algo}
 					_, _ = cfg.ConflictsSvc.Record(ctx, cfg.JobID, destFi.RelPath, strategy, "", srcDeleted, destState)
 				}
-			} else if cfg.VersionsSvc != nil {
+			case cfg.VersionsSvc != nil:
 				// Unchanged on destination since last sync — safe to propagate the delete.
 				if _, err := cfg.VersionsSvc.Quarantine(ctx, cfg.JobID, destFi.RelPath, destPath, cfg.DestinationPath, algo); err != nil {
 					result.Errors = append(result.Errors, FileError{Path: destFi.RelPath, Err: fmt.Errorf("quarantine: %w", err)})
