@@ -193,6 +193,7 @@ The following describes the current implemented state of the application. Use th
 - **CDC deduplication** (`feature/cdc-deduplication`): chunk-level content-defined chunking using BLAKE3 — in development on the current branch
 - File integrity verified after each transfer; hash mismatch fails the job with an error
 - Running the same job twice with no file changes produces zero mutations (idempotency)
+- First-run adoption: a file with no manifest entry whose destination copy has the same size and mtime (to the second) is recorded rather than re-copied, so a new job pointed at an existing copy doesn't re-transfer everything. FullChecksum jobs also require the content hashes to match. Adopted entries are stored without a hash; two-way sync rebuilds it from whichever side still matches the recorded size and mtime (`withAdoptedHash`)
 - `one-way-backup` mode never removes destination files when a source file is deleted
 - Transfers respect a configured bandwidth limit (KB/s)
 - File metadata preserved: last modified timestamp and POSIX permissions

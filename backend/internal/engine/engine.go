@@ -522,12 +522,19 @@ func (e *Engine) runTwoWay(ctx context.Context, cfg Config) (*Result, error) {
 			done++
 			continue
 		}
-
 		destState, err := conflicts.StatFile(destPath, algo)
 		if err != nil {
 			result.Errors = append(result.Errors, FileError{Path: srcFi.RelPath, Err: err})
 			done++
 			continue
+		}
+		// An entry adopted by a one-way first run (see adoptExisting) has no
+		// hash. Both sides matched its size and mtime when it was recorded, so
+		// a side that still matches them is unchanged since then: its current
+		// hash is the synced hash. If neither matches, there is no usable
+		// history and the file is handled as new.
+		if entry != nil && entry.ContentHash == "" {
+			entry = withAdoptedHash(entry, srcState, destState)
 		}
 
 		if entry == nil {
@@ -983,6 +990,20 @@ func (e *Engine) syncFileFS(ctx context.Context, cfg Config, srcFS, dstFS mountf
 		}
 	}
 
+	// No sync record yet, but the destination already holds a file with the
+	// same size and mtime (e.g. a new job pointed at an existing copy): adopt
+	// it instead of re-transferring. Recorded without a hash, because hashing
+	// would mean reading every file — the cost this avoids. FullChecksum jobs
+	// compare hashes instead (syncFileFSFull).
+	if entry == nil {
+		if adopted, err := e.adoptExisting(ctx, cfg, dstFS, fi, ""); err != nil || adopted {
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			return 0, 1, 0, nil
+		}
+	}
+
 	// Metadata mismatch or no prior sync record — snapshot if requested, then copy.
 	if snapshot && cfg.VersionsSvc != nil {
 		if lfs, ok := dstFS.(*mountfs.LocalFS); ok {
@@ -1014,6 +1035,17 @@ func (e *Engine) syncFileFSFull(ctx context.Context, cfg Config, srcFS, dstFS mo
 
 	if entry != nil && entry.ContentHash == srcHash {
 		if _, statErr := dstFS.Stat(fi.RelPath); statErr == nil {
+			return 0, 1, 0, nil
+		}
+	}
+
+	// No sync record yet: adopt an existing destination file only if its
+	// content hash matches the source.
+	if entry == nil {
+		if adopted, err := e.adoptExisting(ctx, cfg, dstFS, fi, srcHash); err != nil || adopted {
+			if err != nil {
+				return 0, 0, 0, err
+			}
 			return 0, 1, 0, nil
 		}
 	}
@@ -1181,6 +1213,56 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 	}
 
 	return written, nil
+}
+
+// withAdoptedHash fills in the synced hash of a hashless (adopted) manifest
+// entry from whichever side still matches its recorded size and mtime, or
+// returns nil when neither does.
+func withAdoptedHash(entry *manifest.Entry, src, dest conflicts.FileState) *manifest.Entry {
+	unchanged := func(s conflicts.FileState) bool {
+		return s.Exists && s.Size == entry.SizeBytes && mtimeMatch(s.ModTime, entry.ModTime)
+	}
+	switch {
+	case unchanged(dest):
+		entry.ContentHash = dest.ContentHash
+	case unchanged(src):
+		entry.ContentHash = src.ContentHash
+	default:
+		return nil
+	}
+	return entry
+}
+
+// adoptExisting records fi in the manifest without copying when the
+// destination already has a matching file and there is no sync record for it.
+// A match is same size and same mtime (to the second); when srcHash is given
+// (FullChecksum), the destination's content hash must also equal it, and is
+// recorded. Returns false when the file still needs copying.
+func (e *Engine) adoptExisting(ctx context.Context, cfg Config, dstFS mountfs.MountFS, fi FileInfo, srcHash string) (bool, error) {
+	dInfo, err := dstFS.Stat(fi.RelPath)
+	if err != nil || dInfo.IsDir || dInfo.Size != fi.Size || !mtimeMatch(dInfo.ModTime, fi.ModTime) {
+		return false, nil
+	}
+	algo := effectiveAlgo(cfg)
+	if srcHash != "" {
+		dstHash, err := hashFSFile(dstFS, fi.RelPath, algo)
+		if err != nil || dstHash != srcHash {
+			return false, nil
+		}
+	}
+	if err := e.manifest.Put(ctx, &manifest.Entry{
+		JobID:       cfg.JobID,
+		RelPath:     fi.RelPath,
+		ContentHash: srcHash,
+		HashAlgo:    algo,
+		SizeBytes:   fi.Size,
+		ModTime:     fi.ModTime,
+		Permissions: fi.Permissions,
+		SyncedAt:    time.Now(),
+	}); err != nil {
+		return false, fmt.Errorf("updating manifest: %w", err)
+	}
+	return true, nil
 }
 
 // mtimeMatch reports whether two timestamps are equal at 1-second precision.
