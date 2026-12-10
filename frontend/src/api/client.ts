@@ -36,8 +36,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(code, message)
   }
 
-  if (res.status === 204) return undefined as T
-  return res.json()
+  // 204, and 202 from run/verify/pause/resume, carry no body; parsing it as
+  // JSON would throw and make a successful call look like a failure.
+  const text = await res.text()
+  return (text ? JSON.parse(text) : undefined) as T
 }
 
 // Auth
@@ -73,6 +75,8 @@ export const deleteJob = (id: number) =>
   request<void>(`${BASE}/jobs/${id}`, { method: 'DELETE' })
 export const runJob = (id: number) =>
   request<void>(`${BASE}/jobs/${id}/run`, { method: 'POST' })
+export const verifyJob = (id: number) =>
+  request<void>(`${BASE}/jobs/${id}/verify`, { method: 'POST' })
 export const pauseJob = (id: number) =>
   request<void>(`${BASE}/jobs/${id}/pause`, { method: 'POST' })
 export const resumeJob = (id: number) =>
