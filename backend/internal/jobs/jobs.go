@@ -405,6 +405,9 @@ func (s *Service) start(job *db.Job, verify bool) error {
 	s.running[id] = &runContext{cancel: cancel, pauseCh: pauseCh}
 	s.mu.Unlock()
 
+	// Mark the job running before returning, so a caller that has just
+	// started it (the API's 202, the UI) never reads the old status.
+	_ = s.db.UpdateJobStatus(context.Background(), id, "running", nil, false)
 	go s.execRun(runCtx, job, pauseCh, cancel, verify)
 	return nil
 }
@@ -513,7 +516,6 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 		s.mu.Unlock()
 	}()
 
-	_ = s.db.UpdateJobStatus(ctx, job.ID, "running", nil, false)
 	s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "started", Kind: kind})
 	if s.auditSvc != nil {
 		s.auditSvc.LogJob(ctx, job.ID, job.Name, "system", "job_started", label+" started", "")
