@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tidemarq/tidemarq/internal/engine"
+	"github.com/tidemarq/tidemarq/internal/mountfs"
 	"github.com/tidemarq/tidemarq/internal/versions"
 )
 
@@ -177,5 +178,45 @@ func TestEngine_Verify_ReportsProgressWhileReading(t *testing.T) {
 				t.Error("no progress reported while reading the destination copy")
 			}
 		})
+	}
+}
+
+// unreachableStatFS is a destination whose Stat fails for one path the way a
+// dropped network connection does, not with "not found".
+type unreachableStatFS struct {
+	mountfs.MountFS
+	path string
+}
+
+func (u unreachableStatFS) Stat(relPath string) (mountfs.FileInfo, error) {
+	if relPath == u.path {
+		return mountfs.FileInfo{}, errors.New("connection error: read tcp: connection timed out")
+	}
+	return u.MountFS.Stat(relPath)
+}
+
+// A destination the verify run cannot reach is an error for that file, not a
+// "missing on destination" mismatch, and nothing is re-copied over it.
+func TestEngine_Verify_UnreachableDestinationIsNotAMismatch(t *testing.T) {
+	eng, _, cfg, src, dst := destMetaEnv(t, "one-way-backup")
+	writeWithMtime(t, filepath.Join(src, "a.mkv"), "alpha", oldTime)
+	writeWithMtime(t, filepath.Join(src, "b.mkv"), "beta", oldTime)
+	mustRun(t, eng, cfg)
+
+	got := map[string]string{}
+	vcfg := verifyCfg(cfg, got)
+	vcfg.DestFS = unreachableStatFS{MountFS: mountfs.NewLocalFS(dst), path: "b.mkv"}
+	res, err := eng.Run(context.Background(), vcfg)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Errors) != 1 || res.Errors[0].Path != "b.mkv" {
+		t.Fatalf("errors = %v, want one for b.mkv", res.Errors)
+	}
+	if res.Mismatched != 0 || len(got) != 0 || res.FilesCopied != 0 {
+		t.Errorf("mismatched=%d reported=%v copied=%d, want none", res.Mismatched, got, res.FilesCopied)
+	}
+	if res.FilesSkipped != 1 {
+		t.Errorf("skipped=%d, want a.mkv verified", res.FilesSkipped)
 	}
 }

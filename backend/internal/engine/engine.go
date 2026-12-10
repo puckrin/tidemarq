@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -1094,7 +1095,13 @@ func (e *Engine) syncFileFSVerify(ctx context.Context, cfg Config, srcFS, dstFS 
 	// Both sides are read, so each read counts for half of this file's share
 	// of the review progress. A missing destination leaves only the source
 	// read, which then counts in full.
+	// Only a destination that is really absent counts as missing. Any other
+	// failure to look it up (a dropped connection, access denied) fails this
+	// file without reporting a mismatch: the copy may be perfectly fine.
 	dInfo, statErr := dstFS.Stat(fi.RelPath)
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return 0, 0, 0, fmt.Errorf("checking destination: %w", statErr)
+	}
 	dstPresent := statErr == nil && !dInfo.IsDir
 	srcProgress, dstProgress := cfg.OnReadProgress, func(int64) {}
 	if dstPresent && cfg.OnReadProgress != nil {
