@@ -202,9 +202,9 @@ export function JobDetailView({ jobId, onNav }: Props) {
 
           <ProgressBar pct={pct} height={8} />
 
-          {/* Current file indicator — shows during scanning (evaluating), copying (bytes moving),
+          {/* Current file indicator — shows during scanning (evaluating), checking (reading to hash), copying (bytes moving),
               and removing (quarantine/delete). Only shown while the job is actively running. */}
-          {isRunning && (progress.currentAction === 'scanning' || progress.currentAction === 'copying' || progress.currentAction === 'removing') && progress.currentFile && (
+          {isRunning && (progress.currentAction === 'scanning' || progress.currentAction === 'checking' || progress.currentAction === 'copying' || progress.currentAction === 'removing') && progress.currentFile && (
             <div style={{
               marginTop: 8,
               fontSize: 12,
@@ -215,7 +215,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
               overflow: 'hidden',
             }}>
               <span style={{ color: progress.currentAction === 'removing' ? 'var(--coral-light)' : 'var(--text3)', flexShrink: 0 }}>
-                {progress.currentAction === 'copying' ? 'Copying:' : progress.currentAction === 'removing' ? 'Removing:' : 'Scanning:'}
+                {progress.currentAction === 'copying' ? 'Copying:' : progress.currentAction === 'removing' ? 'Removing:' : progress.currentAction === 'checking' ? 'Checking:' : 'Scanning:'}
               </span>
               <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {progress.currentFile}

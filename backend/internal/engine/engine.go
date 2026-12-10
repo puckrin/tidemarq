@@ -96,6 +96,10 @@ type Config struct {
 	// of bytes written so far for the current file only. The engine sets this
 	// internally per-file (jobs.go should not set it). May be nil.
 	OnCopyProgress   func(bytesSoFar int64)
+	// OnReadProgress is called periodically while a file is read for hashing
+	// (verify runs and FullChecksum), with the bytes of the current file
+	// reviewed so far. Set internally per-file, like OnCopyProgress. May be nil.
+	OnReadProgress func(bytesSoFar int64)
 	PauseCh          <-chan struct{}   // closed or sent on to request a graceful pause
 	VersionsSvc      *versions.Service // may be nil; used to snapshot before overwrite
 	ConflictsSvc     *conflicts.Service // may be nil; used to record conflicts
@@ -251,6 +255,18 @@ func (e *Engine) runBackup(ctx context.Context, cfg Config) (*Result, error) {
 				RateKBs:       rt.rate(partialCopied),
 			})
 		}
+		fileCfg.OnReadProgress = readProgress(cfg, fi.RelPath, rt, func() Progress {
+			return Progress{
+				FilesDone:     done,
+				FilesTotal:    total,
+				FilesSkipped:  result.FilesSkipped,
+				FilesScanned:  total,
+				BytesScanned:  bytesToReview,
+				BytesDone:     prevCopied,
+				BytesReviewed: prevReviewed,
+				BytesCopied:   prevCopied,
+			}
+		})
 
 		copied, skipped, written, ferr := e.syncFileFS(ctx, fileCfg, srcFS, dstFS, fi, false)
 		if errors.Is(ferr, errMidFilePause) {
@@ -378,6 +394,18 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 				RateKBs:       rt.rate(partialCopied),
 			})
 		}
+		fileCfg.OnReadProgress = readProgress(cfg, fi.RelPath, rt, func() Progress {
+			return Progress{
+				FilesDone:     done,
+				FilesTotal:    total,
+				FilesSkipped:  result.FilesSkipped,
+				FilesScanned:  total,
+				BytesScanned:  bytesToReview,
+				BytesDone:     prevCopied,
+				BytesReviewed: prevReviewed,
+				BytesCopied:   prevCopied,
+			}
+		})
 
 		copied, skipped, written, ferr := e.syncFileFS(ctx, fileCfg, srcFS, dstFS, fi, false)
 		if errors.Is(ferr, errMidFilePause) {
@@ -1063,7 +1091,17 @@ func (e *Engine) syncFileFS(ctx context.Context, cfg Config, srcFS, dstFS mountf
 // itself verified after transfer as usual.
 func (e *Engine) syncFileFSVerify(ctx context.Context, cfg Config, srcFS, dstFS mountfs.MountFS, fi FileInfo, entry *manifest.Entry) (int, int, int64, error) {
 	algo := effectiveAlgo(cfg)
-	srcHash, paused, err := hashFSFileWithPause(srcFS, fi.RelPath, cfg.PauseCh, algo)
+	// Both sides are read, so each read counts for half of this file's share
+	// of the review progress. A missing destination leaves only the source
+	// read, which then counts in full.
+	dInfo, statErr := dstFS.Stat(fi.RelPath)
+	dstPresent := statErr == nil && !dInfo.IsDir
+	srcProgress, dstProgress := cfg.OnReadProgress, func(int64) {}
+	if dstPresent && cfg.OnReadProgress != nil {
+		srcProgress = func(n int64) { cfg.OnReadProgress(n / 2) }
+		dstProgress = func(n int64) { cfg.OnReadProgress(fi.Size/2 + n/2) }
+	}
+	srcHash, paused, err := hashFSFileWithPause(srcFS, fi.RelPath, cfg.PauseCh, algo, srcProgress)
 	if paused {
 		return 0, 0, 0, errMidFilePause
 	}
@@ -1072,8 +1110,8 @@ func (e *Engine) syncFileFSVerify(ctx context.Context, cfg Config, srcFS, dstFS 
 	}
 
 	reason := MismatchMissing
-	if dInfo, statErr := dstFS.Stat(fi.RelPath); statErr == nil && !dInfo.IsDir {
-		dstHash, paused, err := hashFSFileWithPause(dstFS, fi.RelPath, cfg.PauseCh, algo)
+	if dstPresent {
+		dstHash, paused, err := hashFSFileWithPause(dstFS, fi.RelPath, cfg.PauseCh, algo, dstProgress)
 		if paused {
 			return 0, 0, 0, errMidFilePause
 		}
@@ -1110,6 +1148,27 @@ func (e *Engine) syncFileFSVerify(ctx context.Context, cfg Config, srcFS, dstFS 
 	return 1, 0, written, nil
 }
 
+// readProgress returns an OnReadProgress callback that reports a file being
+// read for hashing: the current file, marked "checking", with the bytes read
+// added to the run's reviewed total. base supplies the run's counts so far.
+// The rate shown is the read rate on verify runs, where reading is the work;
+// otherwise it stays the copy rate.
+func readProgress(cfg Config, relPath string, rt *rateTracker, base func() Progress) func(int64) {
+	return func(bytesSoFar int64) {
+		p := base()
+		p.Phase = PhaseComparing
+		p.BytesReviewed += bytesSoFar
+		if cfg.VerifyDestination {
+			p.RateKBs = rt.rate(p.BytesReviewed)
+		} else {
+			p.RateKBs = rt.rate(p.BytesCopied)
+		}
+		p.CurrentFile = relPath
+		p.FileAction = "checking"
+		emitProgress(cfg.OnProgress, p)
+	}
+}
+
 // countMismatch wraps cfg.OnVerifyMismatch so a one-way run also tallies
 // mismatches into result.Mismatched.
 func countMismatch(cfg Config, result *Result, mu *sync.Mutex) func(relPath, reason string) {
@@ -1127,7 +1186,7 @@ func countMismatch(cfg Config, result *Result, mu *sync.Mutex) func(relPath, rea
 // use the hash to decide skip vs copy, then verify the destination after transfer.
 func (e *Engine) syncFileFSFull(ctx context.Context, cfg Config, srcFS, dstFS mountfs.MountFS, fi FileInfo, entry *manifest.Entry, snapshot bool) (int, int, int64, error) {
 	algo := effectiveAlgo(cfg)
-	srcHash, paused, err := hashFSFileWithPause(srcFS, fi.RelPath, cfg.PauseCh, algo)
+	srcHash, paused, err := hashFSFileWithPause(srcFS, fi.RelPath, cfg.PauseCh, algo, cfg.OnReadProgress)
 	if paused {
 		return 0, 0, 0, errMidFilePause
 	}
@@ -1600,7 +1659,8 @@ func hashFSFile(mfs mountfs.MountFS, relPath, algo string) (string, error) {
 // hashFSFileWithPause computes the content hash of relPath within mfs using algo,
 // checking pauseCh before each 32 KB chunk. Returns (hash, paused, error).
 // When paused is true the returned hash is empty and no error is set.
-func hashFSFileWithPause(mfs mountfs.MountFS, relPath string, pauseCh <-chan struct{}, algo string) (string, bool, error) {
+// onRead, if non-nil, is called at most every 250 ms with the bytes read so far.
+func hashFSFileWithPause(mfs mountfs.MountFS, relPath string, pauseCh <-chan struct{}, algo string, onRead func(int64)) (string, bool, error) {
 	f, err := mfs.Open(relPath)
 	if err != nil {
 		return "", false, err
@@ -1609,6 +1669,8 @@ func hashFSFileWithPause(mfs mountfs.MountFS, relPath string, pauseCh <-chan str
 
 	h := newHasher(algo)
 	buf := make([]byte, 32*1024)
+	var read int64
+	var lastFire time.Time
 	for {
 		if pauseCh != nil {
 			select {
@@ -1620,6 +1682,11 @@ func hashFSFileWithPause(mfs mountfs.MountFS, relPath string, pauseCh <-chan str
 		n, readErr := f.Read(buf)
 		if n > 0 {
 			h.Write(buf[:n])
+			read += int64(n)
+			if onRead != nil && time.Since(lastFire) >= 250*time.Millisecond {
+				lastFire = time.Now()
+				onRead(read)
+			}
 		}
 		if readErr == io.EOF {
 			break

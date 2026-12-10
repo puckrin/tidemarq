@@ -190,7 +190,7 @@ export interface WsEvent {
   rate_kbs?: number
   eta_secs?: number
   current_file?: string
-  file_action?: string  // "scanning" | "copying" | "copied" | "skipped" | "removing" | "present"
+  file_action?: string  // "scanning" | "checking" | "copying" | "copied" | "skipped" | "removing" | "present"
   message?: string
 }
 

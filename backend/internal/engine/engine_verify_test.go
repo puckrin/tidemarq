@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tidemarq/tidemarq/internal/engine"
@@ -132,5 +133,49 @@ func TestEngine_Verify_RefusesTwoWay(t *testing.T) {
 	})
 	if !errors.Is(err, engine.ErrVerifyTwoWay) {
 		t.Fatalf("want ErrVerifyTwoWay, got %v", err)
+	}
+}
+
+// A verify run reads large files for minutes at a time, so it reports the
+// file being checked while it reads, not only once the file is done. Both
+// sides are read, each counting for half the file's share of the review.
+func TestEngine_Verify_ReportsProgressWhileReading(t *testing.T) {
+	for _, mode := range []string{"one-way-backup", "one-way-mirror"} {
+		t.Run(mode, func(t *testing.T) {
+			eng, _, cfg, src, _ := destMetaEnv(t, mode)
+			const size = 256 * 1024
+			writeWithMtime(t, filepath.Join(src, "film.mkv"), strings.Repeat("x", size), oldTime)
+			mustRun(t, eng, cfg)
+
+			var checking []engine.Progress
+			vcfg := verifyCfg(cfg, map[string]string{})
+			vcfg.OnProgress = func(p engine.Progress) {
+				if p.FileAction == "checking" {
+					checking = append(checking, p)
+				}
+			}
+			mustRun(t, eng, vcfg)
+
+			if len(checking) < 2 {
+				t.Fatalf("got %d checking events, want one per side at least", len(checking))
+			}
+			var last int64
+			sawDest := false
+			for _, p := range checking {
+				if p.CurrentFile != "film.mkv" || p.Phase != engine.PhaseComparing {
+					t.Errorf("event %+v: want film.mkv in the comparing phase", p)
+				}
+				if p.BytesReviewed < last || p.BytesReviewed > size {
+					t.Errorf("reviewed %d after %d: want non-decreasing and at most %d", p.BytesReviewed, last, size)
+				}
+				if p.BytesReviewed > size/2 {
+					sawDest = true
+				}
+				last = p.BytesReviewed
+			}
+			if !sawDest {
+				t.Error("no progress reported while reading the destination copy")
+			}
+		})
 	}
 }

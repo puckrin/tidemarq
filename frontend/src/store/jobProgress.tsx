@@ -118,10 +118,10 @@ export function JobProgressProvider({ children }: { children: React.ReactNode })
         // Completion events ('copied', 'skipped', 'removing') only feed the
         // activity list — they do not disturb the indicator so it stays visible
         // showing the last known in-progress file until the next one starts.
-        currentFile:   (e.file_action === 'scanning' || e.file_action === 'copying' || e.file_action === 'removing')
+        currentFile:   (e.file_action === 'scanning' || e.file_action === 'checking' || e.file_action === 'copying' || e.file_action === 'removing')
           ? (e.current_file ?? existing.currentFile)
           : existing.currentFile,
-        currentAction: (e.file_action === 'scanning' || e.file_action === 'copying' || e.file_action === 'removing')
+        currentAction: (e.file_action === 'scanning' || e.file_action === 'checking' || e.file_action === 'copying' || e.file_action === 'removing')
           ? e.file_action
           : existing.currentAction,
         recentFiles:  newRecentFiles,
