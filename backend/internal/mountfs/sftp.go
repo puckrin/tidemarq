@@ -6,6 +6,7 @@ import (
 	"net"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -203,6 +204,15 @@ func (s *SFTPFS) Remove(relPath string) error {
 		return err
 	}
 	return s.client.Remove(p)
+}
+
+// Chtimes sets the access and modification times of the file at relPath.
+func (s *SFTPFS) Chtimes(relPath string, mtime time.Time) error {
+	p, err := s.absPath(relPath)
+	if err != nil {
+		return err
+	}
+	return s.client.Chtimes(p, mtime, mtime)
 }
 
 func (s *SFTPFS) Rename(oldPath, newPath string) error {

@@ -249,6 +249,32 @@ func (s *Server) handleRunJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// handleVerifyJob starts a verify run: read both sides of every file and
+// re-copy destination copies that are missing or differ.
+func (s *Server) handleVerifyJob(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job id", "bad_request")
+		return
+	}
+
+	if err := s.jobsSvc.Verify(r.Context(), id); err != nil {
+		switch {
+		case errors.Is(err, jobs.ErrNotFound):
+			writeError(w, http.StatusNotFound, "job not found", "not_found")
+		case errors.Is(err, jobs.ErrVerifyUnsupported):
+			writeError(w, http.StatusBadRequest, err.Error(), "verify_unsupported")
+		case errors.Is(err, jobs.ErrAlreadyRunning):
+			writeError(w, http.StatusConflict, "job is already running", "already_running")
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to start verify", "internal_error")
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+}
+
 func (s *Server) handlePauseJob(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r)
 	if err != nil {

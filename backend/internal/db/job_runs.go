@@ -21,7 +21,15 @@ type JobRun struct {
 	BytesReviewed    int64     `json:"bytes_reviewed"`
 	BytesCopied      int64     `json:"bytes_copied"`
 	ErrorMessage     *string   `json:"error_message,omitempty"`
+	Kind             string    `json:"kind"` // RunKindSync | RunKindVerify
+	FilesMismatched  int       `json:"files_mismatched"`
 }
+
+// Run kinds stored in job_runs.kind.
+const (
+	RunKindSync   = "sync"
+	RunKindVerify = "verify"
+)
 
 // CreateJobRunParams holds the fields for inserting a new job run.
 type CreateJobRunParams struct {
@@ -36,20 +44,26 @@ type CreateJobRunParams struct {
 	BytesReviewed    int64
 	BytesCopied      int64
 	ErrorMessage     *string
+	Kind             string // empty means RunKindSync
+	FilesMismatched  int
 }
 
 // CreateJobRun inserts a new run record. Idempotency is the caller's responsibility:
 // this is a write-once table — one row per execution of a job.
 func (db *DB) CreateJobRun(ctx context.Context, p CreateJobRunParams) (*JobRun, error) {
+	kind := p.Kind
+	if kind == "" {
+		kind = RunKindSync
+	}
 	res, err := db.ExecContext(ctx,
 		`INSERT INTO job_runs (
 			job_id, started_at, ended_at, outcome,
 			files_copied, files_skipped, files_quarantined, files_errored,
-			bytes_reviewed, bytes_copied, error_message
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			bytes_reviewed, bytes_copied, error_message, kind, files_mismatched
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.JobID, p.StartedAt, p.EndedAt, p.Outcome,
 		p.FilesCopied, p.FilesSkipped, p.FilesQuarantined, p.FilesErrored,
-		p.BytesReviewed, p.BytesCopied, p.ErrorMessage,
+		p.BytesReviewed, p.BytesCopied, p.ErrorMessage, kind, p.FilesMismatched,
 	)
 	if err != nil {
 		return nil, err
@@ -66,7 +80,7 @@ func (db *DB) GetJobRun(ctx context.Context, id int64) (*JobRun, error) {
 	row := db.QueryRowContext(ctx,
 		`SELECT id, job_id, started_at, ended_at, outcome,
 		        files_copied, files_skipped, files_quarantined, files_errored,
-		        bytes_reviewed, bytes_copied, error_message
+		        bytes_reviewed, bytes_copied, error_message, kind, files_mismatched
 		 FROM job_runs WHERE id = ?`, id,
 	)
 	return scanJobRun(row)
@@ -75,14 +89,14 @@ func (db *DB) GetJobRun(ctx context.Context, id int64) (*JobRun, error) {
 // LatestJobRun returns the most recent successfully completed run for jobID, or
 // (nil, nil) if no completed run exists. Used to seed ETA estimates on the next run.
 // Paused and errored runs are excluded so a stalled or failed run does not contaminate
-// the baseline duration.
+// the baseline duration, and so are verify runs, which read every file.
 func (db *DB) LatestJobRun(ctx context.Context, jobID int64) (*JobRun, error) {
 	row := db.QueryRowContext(ctx,
 		`SELECT id, job_id, started_at, ended_at, outcome,
 		        files_copied, files_skipped, files_quarantined, files_errored,
-		        bytes_reviewed, bytes_copied, error_message
+		        bytes_reviewed, bytes_copied, error_message, kind, files_mismatched
 		 FROM job_runs
-		 WHERE job_id = ? AND outcome = 'completed'
+		 WHERE job_id = ? AND outcome = 'completed' AND kind = 'sync'
 		 ORDER BY started_at DESC
 		 LIMIT 1`, jobID,
 	)
@@ -102,7 +116,7 @@ func (db *DB) ListJobRuns(ctx context.Context, jobID int64, limit int) ([]*JobRu
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, job_id, started_at, ended_at, outcome,
 		        files_copied, files_skipped, files_quarantined, files_errored,
-		        bytes_reviewed, bytes_copied, error_message
+		        bytes_reviewed, bytes_copied, error_message, kind, files_mismatched
 		 FROM job_runs
 		 WHERE job_id = ?
 		 ORDER BY started_at DESC
@@ -134,7 +148,7 @@ func scanJobRun(r rowScanner) (*JobRun, error) {
 	err := r.Scan(
 		&jr.ID, &jr.JobID, &jr.StartedAt, &jr.EndedAt, &jr.Outcome,
 		&jr.FilesCopied, &jr.FilesSkipped, &jr.FilesQuarantined, &jr.FilesErrored,
-		&jr.BytesReviewed, &jr.BytesCopied, &jr.ErrorMessage,
+		&jr.BytesReviewed, &jr.BytesCopied, &jr.ErrorMessage, &jr.Kind, &jr.FilesMismatched,
 	)
 	if err != nil {
 		return nil, err

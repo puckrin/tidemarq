@@ -3,6 +3,7 @@ package versions_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,13 +113,44 @@ func TestQuarantineFS_Destination_RecordsMountAndPath(t *testing.T) {
 	if e.QuarantineMountID == nil || *e.QuarantineMountID != mountID || e.QuarantineRoot != "docs" {
 		t.Fatalf("entry should record mount %d at root docs, got mount=%v root=%q", mountID, e.QuarantineMountID, e.QuarantineRoot)
 	}
-	if e.ContentHash == "" || e.SizeBytes != int64(len("pdf bytes")) {
-		t.Errorf("hash/size not recorded: hash=%q size=%d", e.ContentHash, e.SizeBytes)
+	// No known hash was passed, and on-share quarantine never reads the file
+	// to compute one, so the hash is left empty; the size is still recorded.
+	if e.ContentHash != "" || e.SizeBytes != int64(len("pdf bytes")) {
+		t.Errorf("want empty hash and size 9: hash=%q size=%d", e.ContentHash, e.SizeBytes)
 	}
 	assertGone(t, filepath.Join(env.dest, "a", "report.pdf"))
 	if got := readFile(t, filepath.Join(env.dest, filepath.FromSlash(e.QuarantinePath))); got != "pdf bytes" {
 		t.Errorf("quarantined content: %q", got)
 	}
+}
+
+// unreadableFS fails every Open, as a share that drops long reads would.
+type unreadableFS struct{ mountfs.MountFS }
+
+func (unreadableFS) Open(string) (io.ReadCloser, error) {
+	return nil, errors.New("read: connection reset by peer")
+}
+
+// On-share quarantine is a rename on the mount, so it must not read the file:
+// a large file that cannot be read still quarantines, and a known manifest
+// hash is recorded as-is.
+func TestQuarantineFS_Destination_NeverReadsFile(t *testing.T) {
+	env := newRemoteEnv(t)
+	writeFile(t, filepath.Join(env.dest, "film.mkv"), "lots of bytes")
+	entry, err := env.svc.QuarantineFS(context.Background(), versions.FSQuarantineParams{
+		JobID: env.jobID, RelPath: "film.mkv",
+		DestFS:      unreadableFS{mountfs.NewLocalFS(env.dest)},
+		DestMountID: mountID, DestRoot: "docs",
+		Location: versions.LocationDestination, Algo: "blake3",
+		KnownHash: "abc123",
+	})
+	if err != nil {
+		t.Fatalf("QuarantineFS should not read the file: %v", err)
+	}
+	if entry == nil || entry.ContentHash != "abc123" {
+		t.Fatalf("want known hash recorded, got %+v", entry)
+	}
+	assertGone(t, filepath.Join(env.dest, "film.mkv"))
 }
 
 func TestQuarantineFS_AlreadyGone_ReturnsNil(t *testing.T) {

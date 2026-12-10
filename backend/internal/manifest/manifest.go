@@ -23,6 +23,10 @@ type Entry struct {
 	ModTime     time.Time
 	Permissions fs.FileMode
 	SyncedAt    time.Time
+	// DestModTime is the destination copy's own mtime when it was last written
+	// or adopted (nil if unknown). Compared on later runs to notice a
+	// destination file that changed without reading it.
+	DestModTime *time.Time
 }
 
 // Store persists manifest entries to the database.
@@ -54,6 +58,7 @@ func (s *Store) Get(ctx context.Context, jobID int64, relPath string) (*Entry, e
 		ModTime:     e.ModTime,
 		Permissions: e.Permissions,
 		SyncedAt:    e.SyncedAt,
+		DestModTime: e.DestModTime,
 	}, nil
 }
 
@@ -68,6 +73,7 @@ func (s *Store) Put(ctx context.Context, e *Entry) error {
 		ModTime:     e.ModTime,
 		Permissions: e.Permissions,
 		SyncedAt:    e.SyncedAt,
+		DestModTime: e.DestModTime,
 	})
 }
 
@@ -93,6 +99,7 @@ func (s *Store) List(ctx context.Context, jobID int64) ([]*Entry, error) {
 			ModTime:     e.ModTime,
 			Permissions: e.Permissions,
 			SyncedAt:    e.SyncedAt,
+			DestModTime: e.DestModTime,
 		}
 	}
 	return entries, nil

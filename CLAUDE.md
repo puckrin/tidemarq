@@ -125,6 +125,7 @@ The backend serves the built frontend from `frontend/dist/` in production. In de
 - A quarantine record says where the file lives: `quarantine_mount_id` NULL means `quarantine_path` is an absolute local path; non-NULL means it is relative to that mount opened at `quarantine_root`. There is deliberately no foreign key, so a deleted mount can never be misread as a local path.
 - Remote restores never overwrite an existing file (`versions.ErrRestoreTargetExists` → HTTP 409). The expiry sweep keeps the record of an unreachable mount's file and retries it on the next sweep, rather than orphaning the file on the share.
 - All quarantine I/O goes through `internal/versions` (`QuarantineFS`, `RestoreQuarantineTo`, `DeleteQuarantineFrom`, `ExpireQuarantine`). The engine calls into it and never deletes destination files itself.
+- On-share quarantine (`destination`) never reads the file: it is a rename on the mount, so the content cannot change. The record carries the manifest hash when the destination still matches it, otherwise no hash. Hashing large files over SMB just to move them caused failed runs (connection resets mid-read) and is deliberately not done.
 
 **Concurrency**
 - Directory scanning is parallelised across subdirectories using goroutines with a bounded worker pool. Do not scan serially.
@@ -192,11 +193,13 @@ The following describes the current implemented state of the application. Use th
 - **Delta transfer** (`internal/delta`): rolling Adler-32 + BLAKE3 strong hash for rsync-style local transfers. Only changed byte regions are written. Falls back to full streaming for network mounts or when delta offers less than 10% savings
 - **CDC deduplication** (`feature/cdc-deduplication`): chunk-level content-defined chunking using BLAKE3 — in development on the current branch
 - File integrity verified after each transfer; hash mismatch fails the job with an error
+- **Change detection without reading** (normal runs): a file is skipped when the source's size+mtime match the manifest *and* the destination copy's size+mtime match what was recorded when it was written (`manifest_entries.dest_mod_time`, migration `024`; `destUnchanged`). The recorded value is the mtime observed on the destination after writing (`observedModTime`), not the one requested, so shares that ignore or round mtime changes stay idempotent. Rows from before `024` are backfilled on their next run. A destination copy that changed is re-copied from source
+- **Verify run** (`POST /api/v1/jobs/{id}/verify`, one-way jobs only; `engine.Config.VerifyDestination`): reads and hashes both sides of every file, records hashes for matching pairs, and re-copies missing or different destination copies, logging each as an audit `verify_mismatch` event. Recorded in `job_runs` with `kind = 'verify'` and `files_mismatched` (migration `025`); verify runs never seed the ETA prior. A paused verify does not resume as a verify: Restart runs a normal sync
 - Running the same job twice with no file changes produces zero mutations (idempotency)
 - First-run adoption: a file with no manifest entry whose destination copy has the same size and mtime (to the second) is recorded rather than re-copied, so a new job pointed at an existing copy doesn't re-transfer everything. FullChecksum jobs also require the content hashes to match. Adopted entries are stored without a hash; two-way sync rebuilds it from whichever side still matches the recorded size and mtime (`withAdoptedHash`)
 - `one-way-backup` mode never removes destination files when a source file is deleted
 - Transfers respect a configured bandwidth limit (KB/s)
-- File metadata preserved: last modified timestamp and POSIX permissions
+- File metadata preserved: last modified timestamp on all destinations (local, SMB and SFTP via `mountfs.TimeSetter`), POSIX permissions on local destinations
 - `go test ./internal/engine/... ./internal/manifest/... ./internal/delta/...` passes including idempotency tests
 
 ---

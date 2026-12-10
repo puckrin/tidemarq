@@ -49,6 +49,13 @@ type MountFS interface {
 	Close() error
 }
 
+// TimeSetter is implemented by filesystems that can set a file's
+// modification time. LocalFS, SMBFS and SFTPFS all do; the engine uses it to
+// give copies the source's mtime so destination metadata stays meaningful.
+type TimeSetter interface {
+	Chtimes(relPath string, mtime time.Time) error
+}
+
 // LocalFS is a MountFS backed by the local filesystem under root.
 type LocalFS struct {
 	root string

@@ -120,3 +120,37 @@ func mustCreateRun(t *testing.T, d *db.DB, ctx context.Context, p db.CreateJobRu
 	}
 	return run
 }
+
+// Verify runs read every file, so they must not seed the next sync run's ETA;
+// their kind and mismatch count are persisted.
+func TestLatestJobRun_IgnoresVerifyRuns(t *testing.T) {
+	d := newJobTestDB(t)
+	ctx := context.Background()
+	job, err := d.CreateJob(ctx, db.CreateJobParams{
+		Name: "verify-history", SourcePath: t.TempDir(), DestinationPath: t.TempDir(), Mode: "one-way-backup",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	sync := mustCreateRun(t, d, ctx, db.CreateJobRunParams{
+		JobID: job.ID, StartedAt: now.Add(-2 * time.Hour), EndedAt: now.Add(-2*time.Hour + time.Minute), Outcome: "completed",
+	})
+	verify := mustCreateRun(t, d, ctx, db.CreateJobRunParams{
+		JobID: job.ID, StartedAt: now.Add(-time.Hour), EndedAt: now, Outcome: "completed",
+		Kind: db.RunKindVerify, FilesMismatched: 3,
+	})
+	if sync.Kind != db.RunKindSync {
+		t.Errorf("default kind: got %q, want %q", sync.Kind, db.RunKindSync)
+	}
+	if verify.Kind != db.RunKindVerify || verify.FilesMismatched != 3 {
+		t.Errorf("verify run persisted as kind=%q mismatched=%d", verify.Kind, verify.FilesMismatched)
+	}
+	latest, err := d.LatestJobRun(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest == nil || latest.ID != sync.ID {
+		t.Fatalf("LatestJobRun should return the sync run %d, got %+v", sync.ID, latest)
+	}
+}

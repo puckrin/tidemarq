@@ -506,19 +506,27 @@ export function NewJobView({ onNav, editJobId }: Props) {
                       <span className="tog-sl"/>
                     </label>
                     <div>
-                      <div style={{ fontSize: 13, fontWeight: 500 }}>Full content verification on every run</div>
+                      <div style={{ fontSize: 13, fontWeight: 500 }}>Re-read source files on every run</div>
                       <div className="fs12 text2" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <span>
-                          By default, repeat runs are fast: unchanged files are detected by comparing size
-                          and modification time and are skipped without reading their contents.
-                          {' '}<strong>The first run always reads and copies everything</strong>{' '}
-                          to build a baseline — the speed benefit applies to subsequent runs only.
+                          By default, runs are fast: a file is treated as unchanged when its size and modification
+                          time match the last sync, and is skipped without being read. On a job's first run, files
+                          the destination already has with the same size and modification time are recorded
+                          instead of copied.
                         </span>
                         <span>
-                          Enable this if your source filesystem has unreliable timestamps (some SMB shares,
-                          FAT32 volumes). When on, every source file is read and hashed on every run regardless
-                          of whether it appears unchanged —
-                          <span style={{ color: 'var(--coral-light)', fontWeight: 500 }}> every run will be as slow as the first.</span>
+                          Turn this on if the source has unreliable timestamps (some SMB shares, FAT32 volumes),
+                          so that changes which keep the same size and date are still caught. Every source file
+                          is then read and hashed on every run, and on the first run existing destination files
+                          are also read to confirm they match.
+                        </span>
+                        <span>
+                          This re-reads the <strong>source</strong> only. Destination files that change size or
+                          date are re-copied on every run either way; to check destination content, use
+                          {' '}<strong>Verify</strong> on the job&apos;s page.
+                        </span>
+                        <span className="warn-text">
+                          ⚠ Every run reads the entire source, which can take hours for large libraries.
                         </span>
                       </div>
                     </div>
@@ -576,7 +584,7 @@ export function NewJobView({ onNav, editJobId }: Props) {
                 ['Bandwidth limit',  form.bandwidth_limit_kb > 0 ? `${form.bandwidth_limit_kb} KB/s` : 'Unlimited'],
                 ['Filters',          summariseFilters(form.filters)],
                 ['Hash algorithm',   form.hash_algo === 'blake3' ? 'BLAKE3' : 'SHA-256'],
-                ['Full verification', form.full_checksum ? 'Yes (slower, reads every file)' : 'No (metadata fast-path)'],
+                ['Re-read source', form.full_checksum ? 'Every run (slower, reads every source file)' : 'No (size and date check)'],
                 ['Delta transfer',   form.use_delta ? 'Enabled' : 'Disabled'],
               ] as [string, React.ReactNode][]).map(([label, val]) => (
                 <div key={label} className="flex gap8">

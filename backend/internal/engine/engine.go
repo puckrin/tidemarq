@@ -106,7 +106,22 @@ type Config struct {
 	// QuarantineLocation is where mirror-mode deletions go on a network-mount
 	// destination: versions.LocationDestination (default) or LocationLocal.
 	QuarantineLocation string
+	// VerifyDestination makes this a verify run (one-way modes only): every
+	// source file and its destination copy are read and hashed. Matching pairs
+	// have their hash recorded in the manifest; a destination copy that is
+	// missing or differs is reported via OnVerifyMismatch and re-copied from the
+	// source. Mirror-mode deletions are handled as in a normal run.
+	VerifyDestination bool
+	// OnVerifyMismatch is called for each destination file a verify run found
+	// missing or different, before it is re-copied. May be nil.
+	OnVerifyMismatch func(relPath, reason string)
 }
+
+// Verify-run mismatch reasons passed to OnVerifyMismatch.
+const (
+	MismatchMissing = "missing on destination"
+	MismatchContent = "content differs from source"
+)
 
 // Progress is emitted after each file is processed during a run, and periodically
 // during the scanning phase.
@@ -140,6 +155,7 @@ type Result struct {
 	BytesCopied   int64
 	Conflicts     int  // files that had conflicts (auto-resolved or pending)
 	Quarantined   int  // files moved to quarantine
+	Mismatched    int  // verify runs: destination copies found missing or different (re-copied)
 	Paused        bool // true if the run was halted by a pause signal
 	Errors        []FileError
 }
@@ -149,6 +165,10 @@ type FileError struct {
 	Path string
 	Err  error
 }
+
+// ErrVerifyTwoWay is returned for a verify run on a two-way job: two-way runs
+// already hash both sides, and "re-copy from source" has no meaning there.
+var ErrVerifyTwoWay = errors.New("verify is only available for one-way jobs")
 
 // Engine executes sync jobs using the provided manifest store.
 type Engine struct {
@@ -166,6 +186,9 @@ func (e *Engine) Run(ctx context.Context, cfg Config) (*Result, error) {
 	case "one-way-mirror":
 		return e.runMirror(ctx, cfg)
 	case "two-way":
+		if cfg.VerifyDestination {
+			return nil, ErrVerifyTwoWay
+		}
 		return e.runTwoWay(ctx, cfg)
 	default: // one-way-backup
 		return e.runBackup(ctx, cfg)
@@ -209,6 +232,7 @@ func (e *Engine) runBackup(ctx context.Context, cfg Config) (*Result, error) {
 		prevReviewed := bytesReviewed
 		prevCopied := bytesCopied
 		fileCfg := cfg
+		fileCfg.OnVerifyMismatch = countMismatch(cfg, result, &mu)
 		fileCfg.OnCopyProgress = func(bytesSoFar int64) {
 			// Inside the streaming copy, source bytes read == destination bytes written
 			// (TeeReader). Both reviewed and copied advance in lockstep here.
@@ -317,6 +341,7 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	result := &Result{}
+	var mu sync.Mutex // guards result.Mismatched (see countMismatch)
 	done := 0
 	var bytesReviewed, bytesCopied int64
 	rt := &rateTracker{start: time.Now()}
@@ -336,6 +361,7 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 		prevReviewed := bytesReviewed
 		prevCopied := bytesCopied
 		fileCfg := cfg
+		fileCfg.OnVerifyMismatch = countMismatch(cfg, result, &mu)
 		fileCfg.OnCopyProgress = func(bytesSoFar int64) {
 			partialReviewed := prevReviewed + bytesSoFar
 			partialCopied := prevCopied + bytesSoFar
@@ -872,10 +898,8 @@ func (e *Engine) transferFileFS(ctx context.Context, cfg Config, srcFS, dstFS mo
 		return 0, fmt.Errorf("checksum mismatch after transfer: src %s dest %s", syncedHash, destHash)
 	}
 
-	// Best-effort: preserve mtime on local destinations.
-	if lfs, ok := dstFS.(*mountfs.LocalFS); ok {
-		_ = lfs.Chtimes(fi.RelPath, fi.ModTime)
-	}
+	// Best-effort: give the copy the source's mtime (local and network mounts).
+	setModTime(dstFS, fi.RelPath, fi.ModTime)
 
 	if err := e.manifest.Put(ctx, &manifest.Entry{
 		JobID:       cfg.JobID,
@@ -886,6 +910,7 @@ func (e *Engine) transferFileFS(ctx context.Context, cfg Config, srcFS, dstFS mo
 		ModTime:     fi.ModTime,
 		Permissions: fi.Permissions,
 		SyncedAt:    time.Now(),
+		DestModTime: observedModTime(dstFS, fi.RelPath),
 	}); err != nil {
 		return 0, fmt.Errorf("updating manifest: %w", err)
 	}
@@ -977,15 +1002,24 @@ func (e *Engine) syncFileFS(ctx context.Context, cfg Config, srcFS, dstFS mountf
 		return 0, 0, 0, fmt.Errorf("reading manifest: %w", err)
 	}
 
+	if cfg.VerifyDestination {
+		return e.syncFileFSVerify(ctx, cfg, srcFS, dstFS, fi, entry)
+	}
 	if cfg.FullChecksum {
 		return e.syncFileFSFull(ctx, cfg, srcFS, dstFS, fi, entry, snapshot)
 	}
 
 	// --- Default: metadata fast-path ---
-	// Skip without reading any file content when size+mtime match the manifest
-	// entry and the destination file already exists.
+	// Skip without reading any file content when the source's size+mtime match
+	// the manifest entry and the destination copy is unchanged since the last
+	// sync. Otherwise fall through and copy, which also repairs a destination
+	// file that was edited or damaged.
 	if entry != nil && fi.Size == entry.SizeBytes && mtimeMatch(fi.ModTime, entry.ModTime) {
-		if _, statErr := dstFS.Stat(fi.RelPath); statErr == nil {
+		unchanged, err := e.destUnchanged(ctx, dstFS, entry)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if unchanged {
 			return 0, 1, 0, nil
 		}
 	}
@@ -1021,6 +1055,74 @@ func (e *Engine) syncFileFS(ctx context.Context, cfg Config, srcFS, dstFS mountf
 	return 1, 0, written, nil
 }
 
+// syncFileFSVerify is the verify-run path: read and hash both the source file
+// and its destination copy, whatever the metadata says. A matching pair is
+// (re)recorded with its hash and the destination's current mtime, so later
+// runs and quarantines have a trusted hash. A missing or different
+// destination copy is reported and re-copied from the source; the copy is
+// itself verified after transfer as usual.
+func (e *Engine) syncFileFSVerify(ctx context.Context, cfg Config, srcFS, dstFS mountfs.MountFS, fi FileInfo, entry *manifest.Entry) (int, int, int64, error) {
+	algo := effectiveAlgo(cfg)
+	srcHash, paused, err := hashFSFileWithPause(srcFS, fi.RelPath, cfg.PauseCh, algo)
+	if paused {
+		return 0, 0, 0, errMidFilePause
+	}
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("hashing source: %w", err)
+	}
+
+	reason := MismatchMissing
+	if dInfo, statErr := dstFS.Stat(fi.RelPath); statErr == nil && !dInfo.IsDir {
+		dstHash, paused, err := hashFSFileWithPause(dstFS, fi.RelPath, cfg.PauseCh, algo)
+		if paused {
+			return 0, 0, 0, errMidFilePause
+		}
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("hashing destination: %w", err)
+		}
+		if dstHash == srcHash {
+			if err := e.manifest.Put(ctx, &manifest.Entry{
+				JobID:       cfg.JobID,
+				RelPath:     fi.RelPath,
+				ContentHash: srcHash,
+				HashAlgo:    algo,
+				SizeBytes:   fi.Size,
+				ModTime:     fi.ModTime,
+				Permissions: fi.Permissions,
+				SyncedAt:    time.Now(),
+				DestModTime: &dInfo.ModTime,
+			}); err != nil {
+				return 0, 0, 0, fmt.Errorf("updating manifest: %w", err)
+			}
+			return 0, 1, 0, nil
+		}
+		reason = MismatchContent
+	}
+
+	// A file never synced before is simply new, not a mismatch.
+	if entry != nil && cfg.OnVerifyMismatch != nil {
+		cfg.OnVerifyMismatch(fi.RelPath, reason)
+	}
+	written, err := e.transferFileFS(ctx, cfg, srcFS, dstFS, fi, srcHash)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return 1, 0, written, nil
+}
+
+// countMismatch wraps cfg.OnVerifyMismatch so a one-way run also tallies
+// mismatches into result.Mismatched.
+func countMismatch(cfg Config, result *Result, mu *sync.Mutex) func(relPath, reason string) {
+	return func(relPath, reason string) {
+		mu.Lock()
+		result.Mismatched++
+		mu.Unlock()
+		if cfg.OnVerifyMismatch != nil {
+			cfg.OnVerifyMismatch(relPath, reason)
+		}
+	}
+}
+
 // syncFileFSFull is the FullChecksum path: hash the source file in full first,
 // use the hash to decide skip vs copy, then verify the destination after transfer.
 func (e *Engine) syncFileFSFull(ctx context.Context, cfg Config, srcFS, dstFS mountfs.MountFS, fi FileInfo, entry *manifest.Entry, snapshot bool) (int, int, int64, error) {
@@ -1034,7 +1136,11 @@ func (e *Engine) syncFileFSFull(ctx context.Context, cfg Config, srcFS, dstFS mo
 	}
 
 	if entry != nil && entry.ContentHash == srcHash {
-		if _, statErr := dstFS.Stat(fi.RelPath); statErr == nil {
+		unchanged, err := e.destUnchanged(ctx, dstFS, entry)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		if unchanged {
 			return 0, 1, 0, nil
 		}
 	}
@@ -1123,6 +1229,7 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 						ModTime:     fi.ModTime,
 						Permissions: fi.Permissions,
 						SyncedAt:    time.Now(),
+						DestModTime: observedModTime(dstFS, fi.RelPath),
 					}); err != nil {
 						return 0, fmt.Errorf("updating manifest: %w", err)
 					}
@@ -1192,11 +1299,11 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 		return 0, fmt.Errorf("checksum mismatch after transfer: src %s dest %s", srcHash, dstHash)
 	}
 
-	if lfs, ok := dstFS.(*mountfs.LocalFS); ok {
-		_ = lfs.Chtimes(fi.RelPath, fi.ModTime)
-		if fi.Permissions != 0 {
-			_ = lfs.Chmod(fi.RelPath, fi.Permissions)
-		}
+	// Best-effort: give the copy the source's mtime (local and network mounts);
+	// POSIX permissions are only applied on local destinations.
+	setModTime(dstFS, fi.RelPath, fi.ModTime)
+	if lfs, ok := dstFS.(*mountfs.LocalFS); ok && fi.Permissions != 0 {
+		_ = lfs.Chmod(fi.RelPath, fi.Permissions)
 	}
 
 	if err := e.manifest.Put(ctx, &manifest.Entry{
@@ -1208,6 +1315,7 @@ func (e *Engine) transferFileFSStreaming(ctx context.Context, cfg Config, srcFS,
 		ModTime:     fi.ModTime,
 		Permissions: fi.Permissions,
 		SyncedAt:    time.Now(),
+		DestModTime: observedModTime(dstFS, fi.RelPath),
 	}); err != nil {
 		return 0, fmt.Errorf("updating manifest: %w", err)
 	}
@@ -1259,10 +1367,56 @@ func (e *Engine) adoptExisting(ctx context.Context, cfg Config, dstFS mountfs.Mo
 		ModTime:     fi.ModTime,
 		Permissions: fi.Permissions,
 		SyncedAt:    time.Now(),
+		DestModTime: &dInfo.ModTime,
 	}); err != nil {
 		return false, fmt.Errorf("updating manifest: %w", err)
 	}
 	return true, nil
+}
+
+// destUnchanged reports whether the destination copy of a file that the
+// manifest says is in sync still looks like the copy tidemarq last wrote:
+// present, same size, and (when recorded) same mtime. It reads no content,
+// so a destination file edited, truncated or replaced since the last sync is
+// noticed for the price of a stat, and the caller re-copies it from source.
+//
+// Entries recorded before dest_mod_time existed have no destination mtime;
+// the first check backfills it from the current file when the size matches.
+func (e *Engine) destUnchanged(ctx context.Context, dstFS mountfs.MountFS, entry *manifest.Entry) (bool, error) {
+	dInfo, err := dstFS.Stat(entry.RelPath)
+	if err != nil || dInfo.IsDir || dInfo.Size != entry.SizeBytes {
+		return false, nil
+	}
+	if entry.DestModTime == nil {
+		backfilled := *entry
+		backfilled.DestModTime = &dInfo.ModTime
+		if err := e.manifest.Put(ctx, &backfilled); err != nil {
+			return false, fmt.Errorf("updating manifest: %w", err)
+		}
+		return true, nil
+	}
+	return mtimeMatch(dInfo.ModTime, *entry.DestModTime), nil
+}
+
+// observedModTime returns the mtime the destination file has right now (after
+// any Chtimes), or nil if it cannot be read. Recording what is actually on the
+// destination, rather than the source mtime we asked for, keeps the later
+// comparison correct on shares that ignore or round mtime changes.
+func observedModTime(mfs mountfs.MountFS, relPath string) *time.Time {
+	info, err := mfs.Stat(relPath)
+	if err != nil {
+		return nil
+	}
+	t := info.ModTime
+	return &t
+}
+
+// setModTime sets relPath's mtime on mfs when the filesystem supports it.
+// Best-effort: a share that refuses only loses the metadata, not the copy.
+func setModTime(mfs mountfs.MountFS, relPath string, mtime time.Time) {
+	if ts, ok := mfs.(mountfs.TimeSetter); ok {
+		_ = ts.Chtimes(relPath, mtime)
+	}
 }
 
 // mtimeMatch reports whether two timestamps are equal at 1-second precision.
@@ -1400,19 +1554,20 @@ func tryDeltaTransfer(cfg Config, srcAbsPath, dstAbsPath string) (int64, bool, e
 // before HashAlgo was added.
 // trustedManifestHash returns the manifest's content hash for a destination
 // file when its size and mtime still match what was last synced, so a remote
-// quarantine can skip re-reading the file over the network. Returns "" when
-// the file must be hashed (no entry, metadata changed, different algorithm,
-// or FullChecksum requested).
+// quarantine record can carry it. Returns "" when unknown (no entry, metadata
+// changed, or a different algorithm); the quarantine then records no hash.
 func (e *Engine) trustedManifestHash(ctx context.Context, cfg Config, fi FileInfo) string {
-	if cfg.FullChecksum {
-		return ""
-	}
 	m, err := e.manifest.Get(ctx, cfg.JobID, fi.RelPath)
-	if err != nil || m == nil || m.HashAlgo != effectiveAlgo(cfg) || m.SizeBytes != fi.Size ||
-		!m.ModTime.Truncate(time.Second).Equal(fi.ModTime.Truncate(time.Second)) {
+	if err != nil || m == nil || m.HashAlgo != effectiveAlgo(cfg) || m.SizeBytes != fi.Size {
 		return ""
 	}
-	return m.ContentHash
+	// fi is the destination file. It matches the record if its mtime equals
+	// the destination mtime recorded at sync time or, for older entries, the
+	// source mtime (copies to local disk carry the source's mtime).
+	if (m.DestModTime != nil && mtimeMatch(*m.DestModTime, fi.ModTime)) || mtimeMatch(m.ModTime, fi.ModTime) {
+		return m.ContentHash
+	}
+	return ""
 }
 
 func effectiveAlgo(cfg Config) string {

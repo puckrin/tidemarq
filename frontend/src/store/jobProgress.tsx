@@ -25,6 +25,8 @@ export interface JobProgressState {
   currentAction: string
   recentFiles: FileActivity[]
   lastEvent: string
+  /** "sync" | "verify" for the current or last run; '' before any run is seen. */
+  kind: string
 }
 
 const DEFAULT_STATE: JobProgressState = {
@@ -43,6 +45,7 @@ const DEFAULT_STATE: JobProgressState = {
   currentAction: '',
   recentFiles: [],
   lastEvent: '',
+  kind: '',
 }
 
 interface JobProgressContextValue {
@@ -78,7 +81,7 @@ export function JobProgressProvider({ children }: { children: React.ReactNode })
 
     if (e.event === 'started') {
       // New run — reset all progress for this job.
-      updated = { ...DEFAULT_STATE, lastEvent: 'started' }
+      updated = { ...DEFAULT_STATE, lastEvent: 'started', kind: e.kind ?? 'sync' }
     } else if (e.event === 'completed' || e.event === 'error' || e.event === 'paused') {
       updated = { ...existing, lastEvent: e.event, currentFile: '', currentAction: '' }
     } else if (e.event === 'progress') {
@@ -123,6 +126,7 @@ export function JobProgressProvider({ children }: { children: React.ReactNode })
           : existing.currentAction,
         recentFiles:  newRecentFiles,
         lastEvent:    'progress',
+        kind:         e.kind ?? existing.kind,
       }
     } else {
       return

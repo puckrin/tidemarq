@@ -161,6 +161,8 @@ td { padding: 10px 12px; vertical-align: middle; }
 .warn-box ul { margin: 6px 0 0; padding-left: 18px; }
 .warn-box li + li { margin-top: 3px; }
 [data-theme="light"] .warn-box { color: var(--amber); }
+.warn-text { color: var(--amber-light); font-weight: 500; }
+[data-theme="light"] .warn-text { color: var(--amber); }
 .act-body  { flex: 1; min-width: 0; }
 .act-title { font-size: 13px; }
 .act-detail { font-size: 11px; color: var(--text2); margin-top: 2px; }

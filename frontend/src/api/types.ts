@@ -175,6 +175,8 @@ export interface HealthResponse {
 export interface WsEvent {
   job_id: number
   event: 'started' | 'progress' | 'paused' | 'completed' | 'error' | 'conflict_resolved'
+  /** Run kind on started/progress/completed: a normal sync or a verify run. */
+  kind?: 'sync' | 'verify'
   /** "scanning" | "comparing" | "transferring" | "verifying" — engine's current activity. */
   phase?: string
   files_done?: number

@@ -19,7 +19,8 @@ import (
 // retained as an alias of BytesCopied so older consumers keep working.
 type Event struct {
 	JobID         int64   `json:"job_id"`
-	Event         string  `json:"event"` // "started","progress","paused","completed","error","conflict_resolved"
+	Event         string  `json:"event"`          // "started","progress","paused","completed","error","conflict_resolved"
+	Kind          string  `json:"kind,omitempty"` // run kind on started/progress/completed: "sync" | "verify"
 	Phase         string  `json:"phase,omitempty"`
 	FilesDone     int     `json:"files_done,omitempty"`
 	FilesTotal    int     `json:"files_total,omitempty"`

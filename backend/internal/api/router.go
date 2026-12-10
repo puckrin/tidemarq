@@ -169,6 +169,7 @@ func (s *Server) Routes() http.Handler {
 				r.Put("/api/v1/jobs/{id}", s.handleUpdateJob)
 				r.Delete("/api/v1/jobs/{id}", s.handleDeleteJob)
 				r.Post("/api/v1/jobs/{id}/run", s.handleRunJob)
+				r.Post("/api/v1/jobs/{id}/verify", s.handleVerifyJob)
 				r.Post("/api/v1/jobs/{id}/pause", s.handlePauseJob)
 				r.Post("/api/v1/jobs/{id}/resume", s.handleResumeJob)
 			})

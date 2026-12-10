@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Square, Play, Trash2, Pencil, FileCheck, FileCog, FileX, History } from 'lucide-react'
+import { Square, Play, Trash2, Pencil, FileCheck, FileCog, FileX, History, ShieldCheck } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getJob, runJob, pauseJob, resumeJob, deleteJob, listQuarantine, listConflicts, listVersionsByJob, restoreVersion } from '../api/client'
+import { ApiError, getJob, runJob, verifyJob, pauseJob, resumeJob, deleteJob, listQuarantine, listConflicts, listVersionsByJob, restoreVersion } from '../api/client'
 import { QuarantineCard } from '../components/QuarantineCard'
 import { ConflictCard } from '../components/ConflictCard'
 import { Badge } from '../components/Badge'
@@ -46,6 +46,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
   const qc = useQueryClient()
   const toast = useToast()
   const [delModal, setDelModal] = useState(false)
+  const [verifyModal, setVerifyModal] = useState(false)
 
   const { data: job } = useQuery({ queryKey: ['job', jobId], queryFn: () => getJob(jobId), refetchInterval: 5000 })
 
@@ -86,6 +87,11 @@ export function JobDetailView({ jobId, onNav }: Props) {
   const progress = useJobProgress(jobId)
 
   const run    = useMutation({ mutationFn: () => runJob(jobId),    onSuccess: () => { qc.invalidateQueries({queryKey:['job',jobId]}); toast('Job started.','ok') } })
+  const verify = useMutation({
+    mutationFn: () => verifyJob(jobId),
+    onSuccess: () => { qc.invalidateQueries({queryKey:['job',jobId]}); toast('Verify started.','ok') },
+    onError: (e) => toast(e instanceof ApiError ? `Could not start verify: ${e.message}` : 'Could not start verify.', 'err'),
+  })
   const pause  = useMutation({ mutationFn: () => pauseJob(jobId),  onSuccess: () => { qc.invalidateQueries({queryKey:['job',jobId]}); toast('Job stopped.','info') } })
   const resume = useMutation({ mutationFn: () => resumeJob(jobId), onSuccess: () => { qc.invalidateQueries({queryKey:['job',jobId]}); toast('Job restarted.','ok') } })
   const del    = useMutation({ mutationFn: () => deleteJob(jobId), onSuccess: () => { qc.invalidateQueries({queryKey:['jobs']}); toast('Job deleted.','ok'); onNav('jobs') } })
@@ -110,7 +116,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
   const phaseLabel = (() => {
     switch (progress.phase) {
       case 'scanning':     return 'Scanning files…'
-      case 'comparing':    return 'Comparing'
+      case 'comparing':    return progress.kind === 'verify' ? 'Verifying both sides' : 'Comparing'
       case 'transferring': return 'Transferring'
       case 'verifying':    return 'Verifying'
       default:             return ''
@@ -160,6 +166,9 @@ export function JobDetailView({ jobId, onNav }: Props) {
           {(job.status === 'idle' || job.status === 'error') && (
             <Button variant="secondary" onClick={() => run.mutate()}><Play size={14}/> Run now</Button>
           )}
+          {(job.status === 'idle' || job.status === 'error') && job.mode !== 'two-way' && (
+            <Button variant="secondary" onClick={() => setVerifyModal(true)}><ShieldCheck size={14}/> Verify</Button>
+          )}
           <Button variant="secondary" onClick={() => onNav('edit-job', jobId)}><Pencil size={14}/> Edit</Button>
           <Button variant="ghost" onClick={() => setDelModal(true)}><Trash2 size={14}/></Button>
         </div>
@@ -171,7 +180,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
           <div className="run-hd">
             <div className="flex gap8">
               {isRunning
-                ? <Badge variant="running">Running</Badge>
+                ? <Badge variant="running">{progress.kind === 'verify' ? 'Verifying' : 'Running'}</Badge>
                 : <Badge variant={terminalEvent === 'completed' ? 'synced' : terminalEvent === 'paused' ? 'pending' : 'error'}>
                     {terminalEvent === 'completed' ? 'Completed' : terminalEvent === 'paused' ? 'Stopped' : 'Error'}
                   </Badge>
@@ -318,7 +327,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
               ...(job.mode === 'two-way' ? [['Conflict strategy', job.conflict_strategy.replace(/-/g,' ')]] : []),
               ['Bandwidth limit', job.bandwidth_limit_kb > 0 ? `${(job.bandwidth_limit_kb/1024).toFixed(1)} MB/s` : 'None'],
               ['Hash algorithm', job.hash_algo === 'blake3' ? 'BLAKE3' : 'SHA-256'],
-              ['Verification', job.full_checksum ? 'Full content (all files)' : 'Metadata fast-path'],
+              ['Re-read source', job.full_checksum ? 'Every run (reads every source file)' : 'No (size and date check)'],
               ['Delta transfer', job.use_delta ? 'Enabled' : 'Disabled'],
             ].map(([label, val]) => (
               <div key={String(label)} className="flex gap8">
@@ -417,6 +426,31 @@ export function JobDetailView({ jobId, onNav }: Props) {
           </div>
         </Card>
       )}
+
+      <Modal
+        open={verifyModal}
+        title="Verify destination?"
+        body={
+          <div className="fs12 text2" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <span>
+              Reads every source file and its copy on the destination and compares their content.
+              Any destination copy that is missing or doesn&apos;t match is copied again from the source.
+              Files that match have their hash recorded.
+            </span>
+            <span>
+              Normal runs only compare sizes and dates, so this is the way to catch damage or edits
+              that left those unchanged.
+            </span>
+            <span className="warn-text">
+              ⚠ This reads all data on both sides{job.dest_mount_id != null || job.source_mount_id != null ? ', including over the network' : ''},
+              which can take hours for large libraries. Stopping it part-way is safe; the next Verify starts again from the beginning.
+            </span>
+          </div>
+        }
+        confirmLabel="Start verify"
+        onConfirm={() => { setVerifyModal(false); verify.mutate() }}
+        onClose={() => setVerifyModal(false)}
+      />
 
       <Modal
         open={delModal}

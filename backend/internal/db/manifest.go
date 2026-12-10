@@ -19,19 +19,22 @@ type ManifestEntry struct {
 	ModTime     time.Time
 	Permissions fs.FileMode
 	SyncedAt    time.Time
+	// DestModTime is the destination copy's mtime when last written or
+	// adopted; nil if not yet recorded.
+	DestModTime *time.Time
 }
 
 // GetManifestEntry retrieves the manifest entry for relPath within jobID.
 // Returns ErrNotFound if no entry exists.
 func (db *DB) GetManifestEntry(ctx context.Context, jobID int64, relPath string) (*ManifestEntry, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT id, job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at
+		`SELECT id, job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at, dest_mod_time
 		 FROM manifest_entries WHERE job_id = ? AND rel_path = ?`,
 		jobID, relPath,
 	)
 	e := &ManifestEntry{}
 	var perm int64
-	err := row.Scan(&e.ID, &e.JobID, &e.RelPath, &e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.ModTime, &perm, &e.SyncedAt)
+	err := row.Scan(&e.ID, &e.JobID, &e.RelPath, &e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.ModTime, &perm, &e.SyncedAt, &e.DestModTime)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -45,16 +48,17 @@ func (db *DB) GetManifestEntry(ctx context.Context, jobID int64, relPath string)
 // UpsertManifestEntry creates or updates a manifest entry.
 func (db *DB) UpsertManifestEntry(ctx context.Context, e *ManifestEntry) error {
 	_, err := db.ExecContext(ctx,
-		`INSERT INTO manifest_entries (job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO manifest_entries (job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at, dest_mod_time)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(job_id, rel_path) DO UPDATE SET
 		     sha256       = excluded.sha256,
 		     hash_algo    = excluded.hash_algo,
 		     size_bytes   = excluded.size_bytes,
 		     mod_time     = excluded.mod_time,
 		     permissions  = excluded.permissions,
-		     synced_at    = excluded.synced_at`,
-		e.JobID, e.RelPath, e.ContentHash, e.HashAlgo, e.SizeBytes, e.ModTime, int64(e.Permissions), e.SyncedAt,
+		     synced_at    = excluded.synced_at,
+		     dest_mod_time = excluded.dest_mod_time`,
+		e.JobID, e.RelPath, e.ContentHash, e.HashAlgo, e.SizeBytes, e.ModTime, int64(e.Permissions), e.SyncedAt, e.DestModTime,
 	)
 	return err
 }
@@ -70,7 +74,7 @@ func (db *DB) DeleteManifestEntry(ctx context.Context, jobID int64, relPath stri
 // ListManifestEntries returns all manifest entries for jobID ordered by path.
 func (db *DB) ListManifestEntries(ctx context.Context, jobID int64) ([]*ManifestEntry, error) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT id, job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at
+		`SELECT id, job_id, rel_path, sha256, hash_algo, size_bytes, mod_time, permissions, synced_at, dest_mod_time
 		 FROM manifest_entries WHERE job_id = ? ORDER BY rel_path`,
 		jobID,
 	)
@@ -83,7 +87,7 @@ func (db *DB) ListManifestEntries(ctx context.Context, jobID int64) ([]*Manifest
 	for rows.Next() {
 		e := &ManifestEntry{}
 		var perm int64
-		if err := rows.Scan(&e.ID, &e.JobID, &e.RelPath, &e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.ModTime, &perm, &e.SyncedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.JobID, &e.RelPath, &e.ContentHash, &e.HashAlgo, &e.SizeBytes, &e.ModTime, &perm, &e.SyncedAt, &e.DestModTime); err != nil {
 			return nil, err
 		}
 		e.Permissions = fs.FileMode(perm)

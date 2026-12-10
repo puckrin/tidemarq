@@ -69,8 +69,9 @@ type FSQuarantineParams struct {
 	DestRoot    string
 	Location    string // LocationDestination or LocationLocal
 	Algo        string
-	// KnownHash, when non-empty, is used as the entry's content hash instead of
-	// reading the file over the network (LocationDestination only).
+	// KnownHash, when non-empty, is recorded as the entry's content hash.
+	// LocationDestination never reads the file to compute one, so the entry's
+	// hash is "" when this is empty. LocationLocal always hashes during its copy.
 	KnownHash string
 }
 
@@ -96,13 +97,11 @@ func (s *Service) QuarantineFS(ctx context.Context, p FSQuarantineParams) (*db.Q
 
 // quarantineOnMount renames the file into .tidemarq-quarantine/ on the mount.
 func (s *Service) quarantineOnMount(ctx context.Context, p FSQuarantineParams, info mountfs.FileInfo) (*db.QuarantineEntry, error) {
+	// No hashing here: the move is a rename on the mount's own disk, so the
+	// content cannot change, and reading the file over the network just to
+	// fingerprint it cost as much as copying it (and failed on long reads).
+	// The manifest hash is recorded when it is known; otherwise it stays "".
 	hash := p.KnownHash
-	if hash == "" {
-		var err error
-		if hash, err = hashMountFile(p.DestFS, p.RelPath, p.Algo); err != nil {
-			return nil, fmt.Errorf("hashing before quarantine: %w", err)
-		}
-	}
 
 	qRel := path.Join(quarantineDirName, p.RelPath, strconv.FormatInt(time.Now().UnixNano(), 10))
 	if err := p.DestFS.MkdirAll(path.Dir(qRel)); err != nil {

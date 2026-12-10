@@ -119,7 +119,9 @@ Rules are evaluated top-to-bottom; the first matching rule wins. If no rule matc
 - Only the changed portions of a file (byte-level delta) shall be transferred where the protocol supports it, minimising bandwidth consumption.
 - Large files shall be transferred in chunks to allow resumable transfers.
 - File integrity shall be verified via checksum (SHA-256) after transfer.
-- File metadata shall be preserved on transfer: last modified timestamp, POSIX permissions, and ownership where the destination filesystem supports it.
+- File metadata shall be preserved on transfer: last modified timestamp, POSIX permissions, and ownership where the destination filesystem supports it. This applies to network-mount destinations too, so a destination file's timestamp stays meaningful.
+- Change detection on a normal run uses metadata only, so unchanged files are never read: a file is unchanged when the source's size and modification time match the manifest, and the destination copy's size and modification time match those recorded when it was written. A destination copy that was edited, truncated or replaced since the last sync is therefore noticed without reading it, and one-way jobs restore it from the source.
+- **Verify run.** A one-way job may be run in verify mode on demand. Every source file and its destination copy are read and their content hashes compared. Matching pairs have their hash recorded in the manifest; a destination copy that is missing or differs is reported in the audit log and copied again from the source. This is the only check that catches destination damage which leaves size and modification time unchanged. Two-way jobs already compare both sides on every run and do not offer verify.
 - Transfers shall respect the per-job bandwidth limit configuration.
 
 ### 3.5 Conflict Detection and Resolution
@@ -202,7 +204,7 @@ When a file is deleted from the source in one-way mirror mode, or from either si
 
 - A job list view displays all jobs with their current state, last run time, last run outcome, and next scheduled run.
 - Job creation follows a guided flow: select source → select destination → choose mode → configure filters and schedule → review and save.
-- Individual jobs may be run manually, paused, resumed, edited, or deleted from the job detail view.
+- Individual jobs may be run manually, verified (one-way jobs, see §3.4), paused, resumed, edited, or deleted from the job detail view. Starting a verify run asks for confirmation and warns that it reads all data on both sides.
 - A live progress view shows files transferred, current transfer rate, estimated time remaining, and any errors for a running job.
 
 ### 4.4 Monitoring Dashboard
@@ -339,7 +341,7 @@ All settings are configurable via environment variables or the `tidemarq.yaml` c
 | Term | Definition |
 |---|---|
 | Sync job | A configured pairing of a source and destination directory with associated rules, schedule, and settings. |
-| File manifest | The stored record of each file's path, size, hash, and modification time at the point of the last successful sync. |
+| File manifest | The stored record of each file's path, size, hash, and modification time at the point of the last successful sync, plus the destination copy's own modification time when it was written. |
 | Conflict | A state where a file has been modified on both sides since the last sync. |
 | Soft delete | The act of moving a deleted file to quarantine rather than permanently removing it. |
 | Delta sync | A transfer method that sends only the changed portions of a file rather than the entire file. |

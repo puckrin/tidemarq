@@ -716,6 +716,80 @@ func TestJobAPI_Run_CompletesSuccessfully(t *testing.T) {
 	}
 }
 
+// A verify run reads both sides and restores a destination copy whose
+// content changed without its size or mtime changing.
+func TestJobAPI_Verify_RepairsDestination(t *testing.T) {
+	ts, token, src, dst := newFullTestServer(t)
+	if err := os.WriteFile(filepath.Join(src, "film.mkv"), []byte("frames"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"name": "verify-job", "source_path": src, "destination_path": dst, "mode": "one-way-mirror",
+	})
+	resp := doRequest(t, ts, http.MethodPost, "/api/v1/jobs", &token, bytes.NewReader(body))
+	var created map[string]any
+	json.NewDecoder(resp.Body).Decode(&created) //nolint:errcheck
+	resp.Body.Close()
+	jobID := idStr(created["id"].(float64))
+
+	doRequest(t, ts, http.MethodPost, "/api/v1/jobs/"+jobID+"/run", &token, nil).Body.Close()
+	destFile := filepath.Join(dst, "film.mkv")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if b, err := os.ReadFile(destFile); err == nil && string(b) == "frames" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial run did not copy film.mkv")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	waitJobStatus(t, ts, token, jobID, "idle", 10*time.Second)
+
+	info, _ := os.Stat(destFile)
+	if err := os.WriteFile(destFile, []byte("frXmes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(destFile, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+
+	vResp := doRequest(t, ts, http.MethodPost, "/api/v1/jobs/"+jobID+"/verify", &token, nil)
+	vResp.Body.Close()
+	if vResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("verify: expected 202, got %d", vResp.StatusCode)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		if b, _ := os.ReadFile(destFile); string(b) == "frames" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("verify did not restore film.mkv")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	waitJobStatus(t, ts, token, jobID, "idle", 10*time.Second)
+}
+
+func TestJobAPI_Verify_RejectsTwoWay(t *testing.T) {
+	ts, token, src, dst := newFullTestServer(t)
+	body, _ := json.Marshal(map[string]any{
+		"name": "tw", "source_path": src, "destination_path": dst, "mode": "two-way",
+	})
+	resp := doRequest(t, ts, http.MethodPost, "/api/v1/jobs", &token, bytes.NewReader(body))
+	var created map[string]any
+	json.NewDecoder(resp.Body).Decode(&created) //nolint:errcheck
+	resp.Body.Close()
+	jobID := idStr(created["id"].(float64))
+
+	vResp := doRequest(t, ts, http.MethodPost, "/api/v1/jobs/"+jobID+"/verify", &token, nil)
+	defer vResp.Body.Close()
+	if vResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", vResp.StatusCode)
+	}
+}
+
 func TestJobAPI_Run_AlreadyRunning(t *testing.T) {
 	ts, token, src, dst := newFullTestServer(t)
 

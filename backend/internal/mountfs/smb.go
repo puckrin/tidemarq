@@ -6,6 +6,7 @@ import (
 	"net"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/hirochachacha/go-smb2"
 )
@@ -205,6 +206,15 @@ func (s *SMBFS) Rename(oldPath, newPath string) error {
 		return err
 	}
 	return s.share.Rename(old, nw)
+}
+
+// Chtimes sets the access and modification times of the file at relPath.
+func (s *SMBFS) Chtimes(relPath string, mtime time.Time) error {
+	p, err := s.winPath(relPath)
+	if err != nil {
+		return err
+	}
+	return s.share.Chtimes(p, mtime, mtime)
 }
 
 func (s *SMBFS) Close() error {

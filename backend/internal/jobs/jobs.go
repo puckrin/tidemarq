@@ -32,6 +32,9 @@ var (
 	ErrNotRunning     = errors.New("job is not running")
 	ErrNotFound       = errors.New("job not found")
 	ErrNameConflict   = errors.New("a job with this name already exists")
+	// ErrVerifyUnsupported is returned when a verify run is requested for a
+	// two-way job, which already compares both sides on every run.
+	ErrVerifyUnsupported = errors.New("verify is only available for one-way jobs")
 )
 
 // CreateParams holds the fields required to create a new job.
@@ -370,6 +373,27 @@ func (s *Service) Run(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	return s.start(job, false)
+}
+
+// Verify starts a verify run of job id asynchronously: every source file and
+// its destination copy are read and hashed, and destination copies that are
+// missing or differ are re-copied (see engine.Config.VerifyDestination).
+// Returns ErrVerifyUnsupported for two-way jobs and ErrAlreadyRunning if the
+// job is already executing.
+func (s *Service) Verify(ctx context.Context, id int64) error {
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.Mode == "two-way" {
+		return ErrVerifyUnsupported
+	}
+	return s.start(job, true)
+}
+
+func (s *Service) start(job *db.Job, verify bool) error {
+	id := job.ID
 
 	s.mu.Lock()
 	if _, ok := s.running[id]; ok {
@@ -381,7 +405,7 @@ func (s *Service) Run(ctx context.Context, id int64) error {
 	s.running[id] = &runContext{cancel: cancel, pauseCh: pauseCh}
 	s.mu.Unlock()
 
-	go s.execRun(runCtx, job, pauseCh, cancel)
+	go s.execRun(runCtx, job, pauseCh, cancel, verify)
 	return nil
 }
 
@@ -438,7 +462,12 @@ func (s *Service) openJobFS(ctx context.Context, job *db.Job) (srcFS, dstFS moun
 }
 
 // execRun is the goroutine body for a single job execution.
-func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{}, cancel context.CancelFunc) {
+func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{}, cancel context.CancelFunc, verify bool) {
+	kind, label := db.RunKindSync, "Job"
+	if verify {
+		kind, label = db.RunKindVerify, "Verify"
+	}
+
 	// Capture the run's outcome for persistence. The terminal branches below set
 	// runOutcome, runErrMsg and runResult before returning; the deferred writer
 	// uses whatever state was last assigned. Default to "error" so an unhandled
@@ -461,6 +490,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 			EndedAt:      time.Now(),
 			Outcome:      runOutcome,
 			ErrorMessage: runErrMsg,
+			Kind:         kind,
 		}
 		if runResult != nil {
 			params.FilesCopied = runResult.FilesCopied
@@ -469,6 +499,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 			params.FilesErrored = len(runResult.Errors)
 			params.BytesReviewed = runResult.BytesReviewed
 			params.BytesCopied = runResult.BytesCopied
+			params.FilesMismatched = runResult.Mismatched
 		}
 		if _, err := s.db.CreateJobRun(context.Background(), params); err != nil {
 			log.Printf("jobs: persist job_run for job %d: %v", job.ID, err)
@@ -483,9 +514,9 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 	}()
 
 	_ = s.db.UpdateJobStatus(ctx, job.ID, "running", nil, false)
-	s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "started"})
+	s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "started", Kind: kind})
 	if s.auditSvc != nil {
-		s.auditSvc.LogJob(ctx, job.ID, job.Name, "system", "job_started", "Job started", "")
+		s.auditSvc.LogJob(ctx, job.ID, job.Name, "system", "job_started", label+" started", "")
 	}
 
 	// Open mount FS connections if the job uses network mounts.
@@ -551,6 +582,13 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 		ConflictsSvc:       s.conflictsSvc,
 		DestMountID:        derefMountID(job.DestMountID),
 		QuarantineLocation: job.QuarantineLocation,
+		VerifyDestination:  verify,
+		OnVerifyMismatch: func(relPath, reason string) {
+			if s.auditSvc != nil {
+				s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "verify_mismatch",
+					"Destination copy "+reason+"; re-copying from source", relPath)
+			}
+		},
 		OnFileStart: func(relPath string) {
 			lastScanEventMu.Lock()
 			defer lastScanEventMu.Unlock()
@@ -561,6 +599,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 			s.hub.Broadcast(ws.Event{
 				JobID:       job.ID,
 				Event:       "progress",
+				Kind:        kind,
 				CurrentFile: relPath,
 				FileAction:  "scanning",
 			})
@@ -571,6 +610,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 			s.hub.Broadcast(ws.Event{
 				JobID:       job.ID,
 				Event:       "progress",
+				Kind:        kind,
 				CurrentFile: relPath,
 				FileAction:  "copying",
 			})
@@ -587,6 +627,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 			s.hub.Broadcast(ws.Event{
 				JobID:         job.ID,
 				Event:         "progress",
+				Kind:          kind,
 				Phase:         p.Phase,
 				FilesDone:     p.FilesDone,
 				FilesTotal:    p.FilesTotal,
@@ -612,7 +653,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 		_ = s.db.UpdateJobStatus(context.Background(), job.ID, "error", &msg, true)
 		s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "error", Message: msg})
 		if s.auditSvc != nil {
-			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_failed", "Job error", msg)
+			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_failed", label+" error", msg)
 		}
 		return
 	}
@@ -622,7 +663,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 		_ = s.db.UpdateJobStatus(context.Background(), job.ID, "paused", nil, false)
 		s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "paused"})
 		if s.auditSvc != nil {
-			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_stopped", "Job stopped", "")
+			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_stopped", label+" stopped", "")
 		}
 		return
 	}
@@ -633,7 +674,7 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 		_ = s.db.UpdateJobStatus(context.Background(), job.ID, "error", &msg, true)
 		s.hub.Broadcast(ws.Event{JobID: job.ID, Event: "error", Message: msg})
 		if s.auditSvc != nil {
-			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_failed", "Job error", msg)
+			s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_failed", label+" error", msg)
 		}
 		return
 	}
@@ -644,12 +685,17 @@ func (s *Service) execRun(ctx context.Context, job *db.Job, pauseCh chan struct{
 	s.hub.Broadcast(ws.Event{
 		JobID:      job.ID,
 		Event:      "completed",
+		Kind:       kind,
 		FilesDone:  total,
 		FilesTotal: total,
 	})
 	if s.auditSvc != nil {
 		detail := fmt.Sprintf("%d files processed (%d copied, %d skipped)", total, result.FilesCopied, result.FilesSkipped)
-		s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_completed", "Job completed", detail)
+		if verify {
+			detail = fmt.Sprintf("%d files checked: %d matched, %d mismatched and re-copied, %d new files copied",
+				total, result.FilesSkipped, result.Mismatched, result.FilesCopied-result.Mismatched)
+		}
+		s.auditSvc.LogJob(context.Background(), job.ID, job.Name, "system", "job_completed", label+" completed", detail)
 	}
 }
 
