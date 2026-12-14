@@ -42,6 +42,10 @@ vi.mock('../api/client', async (importOriginal) => ({
   listConflicts:     vi.fn().mockResolvedValue([]),
   listVersionsByJob: vi.fn().mockResolvedValue([]),
   restoreVersion:    vi.fn(),
+  listMounts:        vi.fn().mockResolvedValue([
+    { id: 4, name: 'NAS - Filing' },
+    { id: 5, name: 'Filling Backup on Main' },
+  ]),
 }))
 
 function renderDetail(job: Job) {
@@ -81,5 +85,22 @@ describe('JobDetailView verify', () => {
     renderDetail({ ...baseJob, status: 'running' } as Job)
     await screen.findAllByRole('button', { name: /stop/i })
     expect(screen.queryByRole('button', { name: /verify/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('JobDetailView configuration paths', () => {
+  it('names the mount for a source or destination on a mount, including a mount root', async () => {
+    renderDetail({
+      ...baseJob,
+      source_path: 'Puckrins Filing', source_mount_id: 4,
+      destination_path: '',           dest_mount_id: 5,
+    } as Job)
+    expect(await screen.findByText('[NAS - Filing] Puckrins Filing')).toBeInTheDocument()
+    expect(screen.getByText('[Filling Backup on Main] /')).toBeInTheDocument()
+  })
+
+  it('shows a local path unchanged', async () => {
+    renderDetail(baseJob)
+    expect(await screen.findByText('/mnt/share1')).toBeInTheDocument()
   })
 })

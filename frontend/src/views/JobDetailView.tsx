@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Square, Play, Trash2, Pencil, FileCheck, FileCog, FileX, History, ShieldCheck } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ApiError, getJob, runJob, verifyJob, pauseJob, resumeJob, deleteJob, listQuarantine, listConflicts, listVersionsByJob, restoreVersion } from '../api/client'
+import { ApiError, getJob, listMounts, runJob, verifyJob, pauseJob, resumeJob, deleteJob, listQuarantine, listConflicts, listVersionsByJob, restoreVersion } from '../api/client'
 import { QuarantineCard } from '../components/QuarantineCard'
 import { ConflictCard } from '../components/ConflictCard'
 import { Badge } from '../components/Badge'
 import { StatusBadge, ModePill } from '../components/JobFormatters'
+import { pathLabel } from '../components/pathLabel'
 import { Button } from '../components/Button'
 import { Card, CardHeader } from '../components/Card'
 import { ProgressBar } from '../components/ProgressBar'
@@ -49,6 +50,8 @@ export function JobDetailView({ jobId, onNav }: Props) {
   const [verifyModal, setVerifyModal] = useState(false)
 
   const { data: job } = useQuery({ queryKey: ['job', jobId], queryFn: () => getJob(jobId), refetchInterval: 5000 })
+  // Mount names, so a source or destination on a mount shows which mount.
+  const { data: mounts = [] } = useQuery({ queryKey: ['mounts'], queryFn: listMounts, staleTime: 60_000 })
 
   const { data: quarantine = [] } = useQuery({
     queryKey: ['quarantine', jobId],
@@ -318,8 +321,8 @@ export function JobDetailView({ jobId, onNav }: Props) {
           <CardHeader title="Configuration" action={<Button variant="ghost" size="sm" onClick={() => onNav('edit-job', jobId)}><Pencil size={12}/> Edit</Button>}/>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
             {[
-              ['Source', <span className="mono fs12">{job.source_path}</span>],
-              ['Destination', <span className="mono fs12">{job.destination_path}</span>],
+              ['Source', <span className="mono fs12">{pathLabel(job.source_path, job.source_mount_id, mounts)}</span>],
+              ['Destination', <span className="mono fs12">{pathLabel(job.destination_path, job.dest_mount_id, mounts)}</span>],
               ['Mode', <ModePill mode={job.mode} />],
               ['Trigger', job.watch_enabled && job.cron_schedule
                 ? `FS watch & ${job.cron_schedule}`

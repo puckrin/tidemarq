@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Plus, Play, Square, Pencil, Trash2, RefreshCw, Search } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { listJobs, runJob, pauseJob, resumeJob, deleteJob } from '../api/client'
+import { listJobs, listMounts, runJob, pauseJob, resumeJob, deleteJob } from '../api/client'
 import { StatusBadge, ModePill } from '../components/JobFormatters'
+import { pathLabel } from '../components/pathLabel'
 import { Button } from '../components/Button'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/Toast'
@@ -36,6 +37,7 @@ export function JobsView({ onNav }: Props) {
   const [deleteTarget, setDeleteTarget] = useState<Job | null>(null)
 
   const { data: jobs = [] } = useQuery({ queryKey: ['jobs'], queryFn: listJobs, refetchInterval: 5000 })
+  const { data: mounts = [] } = useQuery({ queryKey: ['mounts'], queryFn: listMounts, staleTime: 60_000 })
 
   const run    = useMutation({ mutationFn: runJob,    onSuccess: () => { qc.invalidateQueries({queryKey:['jobs']}); toast('Job queued.','ok') } })
   const pause  = useMutation({ mutationFn: pauseJob,  onSuccess: () => { qc.invalidateQueries({queryKey:['jobs']}); toast('Job stopped.','info') } })
@@ -102,8 +104,8 @@ export function JobsView({ onNav }: Props) {
                   </td>
                   <td>
                     <div className="path-cell">
-                      <div className="path-row"><span className="plabel">SRC</span>{j.source_path}</div>
-                      <div className="path-row"><span className="plabel">DST</span>{j.destination_path}</div>
+                      <div className="path-row"><span className="plabel">SRC</span>{pathLabel(j.source_path, j.source_mount_id, mounts)}</div>
+                      <div className="path-row"><span className="plabel">DST</span>{pathLabel(j.destination_path, j.dest_mount_id, mounts)}</div>
                     </div>
                   </td>
                   <td><ModePill mode={j.mode} /></td>

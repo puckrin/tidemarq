@@ -5,6 +5,7 @@ import { createJob, updateJob, getJob, listMounts, previewSchedule, ApiError } f
 import { Button } from '../components/Button'
 import { FilterEditor } from '../components/FilterEditor'
 import { PathPicker } from '../components/PathPicker'
+import { pathLabel } from '../components/pathLabel'
 import { useToast } from '../components/Toast'
 import type { Job, Mount, FilterRuleset } from '../api/types'
 import type { View } from '../components/Sidebar'
@@ -81,13 +82,8 @@ function jobToForm(j: Job): FormState {
   }
 }
 
-function pathLabel(pv: PathValue, mounts: Mount[]): string {
-  if (pv.mountId != null) {
-    const mount = mounts.find(m => m.id === pv.mountId)
-    const label = mount ? mount.name : `Mount ${pv.mountId}`
-    return `[${label}]${pv.path ? ` ${pv.path}` : ' /'}`
-  }
-  return pv.path || '—'
+function pvLabel(pv: PathValue, mounts: Mount[]): string {
+  return pathLabel(pv.path, pv.mountId, mounts)
 }
 
 const MODE_OPTIONS: { value: Job['mode']; title: string; desc: string }[] = [
@@ -328,7 +324,7 @@ export function NewJobView({ onNav, editJobId }: Props) {
                   </span>
                 </div>
                 <div className="mono fs12 text2" style={{ padding: '10px 12px', background: 'var(--input-bg)', borderRadius: 'var(--radius)', border: '1px solid var(--input-border)' }}>
-                  {pathLabel(form.source, mounts)}
+                  {pvLabel(form.source, mounts)}
                 </div>
               </div>
             )}
@@ -621,8 +617,8 @@ export function NewJobView({ onNav, editJobId }: Props) {
                 const effectiveWatch = !watchDisabled && form.watch_enabled
                 return ([
                 ['Name',             form.name || '—'],
-                ['Source',           <span className="mono fs12">{pathLabel(form.source, mounts)}</span>],
-                ['Destination',      <span className="mono fs12">{pathLabel(form.dest, mounts)}</span>],
+                ['Source',           <span className="mono fs12">{pvLabel(form.source, mounts)}</span>],
+                ['Destination',      <span className="mono fs12">{pvLabel(form.dest, mounts)}</span>],
                 ['Mode',             form.mode.replace(/-/g, ' ')],
                 ...(form.mode === 'two-way' ? [['Conflict strategy', form.conflict_strategy.replace(/-/g, ' ')] as [string, React.ReactNode]] : []),
                 ...(form.mode === 'one-way-mirror' && form.dest.mountId != null
