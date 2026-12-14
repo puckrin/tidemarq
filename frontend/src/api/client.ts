@@ -1,4 +1,4 @@
-import type { Job, Conflict, FileVersion, QuarantineEntry, User, HealthResponse, Mount, MountInput, AuditEntry, BrowseResponse, AppSettings } from './types'
+import type { Job, SchedulePreview, Conflict, FileVersion, QuarantineEntry, User, HealthResponse, Mount, MountInput, AuditEntry, BrowseResponse, AppSettings } from './types'
 
 const BASE = '/api/v1'
 
@@ -71,6 +71,10 @@ export const createJob = (data: Partial<Job>) =>
   request<Job>(`${BASE}/jobs`, { method: 'POST', body: JSON.stringify(data) })
 export const updateJob = (id: number, data: Partial<Job>) =>
   request<Job>(`${BASE}/jobs/${id}`, { method: 'PUT', body: JSON.stringify(data) })
+// Validates a cron schedule and returns its next run times, as the server
+// will run it. Rejects with ApiError code 'invalid_schedule' when malformed.
+export const previewSchedule = (schedule: string) =>
+  request<SchedulePreview>(`${BASE}/jobs/schedule-preview?schedule=${encodeURIComponent(schedule)}`)
 export const deleteJob = (id: number) =>
   request<void>(`${BASE}/jobs/${id}`, { method: 'DELETE' })
 export const runJob = (id: number) =>

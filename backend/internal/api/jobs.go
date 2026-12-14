@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/tidemarq/tidemarq/internal/db"
 	"github.com/tidemarq/tidemarq/internal/filter"
@@ -317,4 +318,28 @@ func (s *Server) handleResumeJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// schedulePreviewResponse describes a cron schedule as the server will run it.
+type schedulePreviewResponse struct {
+	Schedule string      `json:"schedule"`  // trimmed; "" means no schedule
+	Timezone string      `json:"timezone"`  // server timezone the schedule runs in
+	NextRuns []time.Time `json:"next_runs"` // empty when schedule is ""
+}
+
+// handleSchedulePreview validates ?schedule= and returns its next run times,
+// so the job wizard can check a schedule as it is typed. Invalid schedules
+// return 400 with the same message job create/update would give.
+func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	sched, next, err := jobs.CheckSchedule(r.URL.Query().Get("schedule"), now, 3)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), "invalid_schedule")
+		return
+	}
+	if next == nil {
+		next = []time.Time{}
+	}
+	zone, _ := now.Zone()
+	writeJSON(w, http.StatusOK, schedulePreviewResponse{Schedule: sched, Timezone: zone, NextRuns: next})
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { Check, ArrowLeft, ArrowRight, ChevronDown } from 'lucide-react'
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
-import { createJob, updateJob, getJob, listMounts, ApiError } from '../api/client'
+import { createJob, updateJob, getJob, listMounts, previewSchedule, ApiError } from '../api/client'
 import { Button } from '../components/Button'
 import { FilterEditor } from '../components/FilterEditor'
 import { PathPicker } from '../components/PathPicker'
@@ -104,6 +104,19 @@ const STRATEGY_OPTIONS: { value: Job['conflict_strategy']; label: string }[] = [
   { value: 'ask-user',         label: 'Ask user — queue conflict for manual resolution' },
 ]
 
+// "invalid cron schedule: the hour field …" → "The hour field …"
+function scheduleErrorText(msg: string): string {
+  const detail = msg.replace(/^invalid cron schedule:\s*/i, '')
+  return detail.charAt(0).toUpperCase() + detail.slice(1)
+}
+
+// e.g. "Tue 15 Dec, 02:00" in the browser's timezone.
+function formatRunTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+  })
+}
+
 function StepIndicator({ step, current }: { step: number; current: Step }) {
   const done   = step < current
   const active = step === current
@@ -150,6 +163,26 @@ export function NewJobView({ onNav, editJobId }: Props) {
 
   const set = (updates: Partial<FormState>) => setForm(f => ({ ...f, ...updates }))
 
+  // Check the cron schedule with the server as it is typed (debounced), so a
+  // malformed one is caught on this step rather than at Create.
+  const cronTrimmed = form.cron_schedule.trim()
+  const [cronChecked, setCronChecked] = useState(cronTrimmed)
+  useEffect(() => {
+    const t = setTimeout(() => setCronChecked(cronTrimmed), 400)
+    return () => clearTimeout(t)
+  }, [cronTrimmed])
+  const schedule = useQuery({
+    queryKey:  ['schedule-preview', cronChecked],
+    queryFn:   () => previewSchedule(cronChecked),
+    enabled:   step === 5 || step === LAST_STEP,
+    retry:     false,
+    staleTime: 30_000,
+  })
+  const cronSettled = cronChecked === cronTrimmed && !schedule.isFetching
+  const cronError = cronSettled && schedule.error instanceof ApiError && schedule.error.code === 'invalid_schedule'
+    ? scheduleErrorText(schedule.error.message)
+    : null
+
   const save = useMutation({
     mutationFn: () => {
       const watchDisabled = form.mode === 'two-way' &&
@@ -170,7 +203,7 @@ export function NewJobView({ onNav, editJobId }: Props) {
         mode:               form.mode,
         conflict_strategy:  form.conflict_strategy,
         watch_enabled:      watchDisabled ? false : form.watch_enabled,
-        cron_schedule:      form.cron_schedule,
+        cron_schedule:      cronTrimmed,
         bandwidth_limit_kb: form.bandwidth_limit_kb,
         full_checksum:      form.full_checksum,
         hash_algo:          form.hash_algo,
@@ -221,7 +254,11 @@ export function NewJobView({ onNav, editJobId }: Props) {
         </Button>
       )}
       {step < LAST_STEP
-        ? <Button variant="primary" onClick={() => setStep(s => (s + 1) as Step)}>
+        ? <Button
+            variant="primary"
+            onClick={() => setStep(s => (s + 1) as Step)}
+            disabled={step === 5 && cronError != null}
+          >
             Next <ArrowRight size={14}/>
           </Button>
         : <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending}>
@@ -447,16 +484,28 @@ export function NewJobView({ onNav, editJobId }: Props) {
                 )
               })()}
               <div className="fg" style={{ marginBottom: 0 }}>
-                <label className="fl">Cron schedule (optional)</label>
+                <label htmlFor="nj-cron" className="fl">Cron schedule (optional)</label>
                 <input
+                  id="nj-cron"
                   className="fi mono"
                   style={{ maxWidth: 200, fontSize: 13 }}
                   placeholder="0 2 * * *"
                   value={form.cron_schedule}
                   onChange={e => set({ cron_schedule: e.target.value })}
+                  aria-invalid={cronError != null}
+                  aria-describedby="nj-cron-status"
                 />
+                <div id="nj-cron-status" className="fhint" aria-live="polite">
+                  {cronError != null
+                    ? <span style={{ color: 'var(--coral-light)' }}>{cronError}</span>
+                    : cronSettled && cronTrimmed !== '' && schedule.data?.next_runs.length
+                      ? <>Next runs (your time): {schedule.data.next_runs.map(formatRunTime).join(' · ')}</>
+                      : null}
+                </div>
                 <div className="fhint">
-                  Leave blank to disable scheduled runs. Example: <code>0 2 * * *</code> = daily at 02:00
+                  Leave blank to disable scheduled runs. Five fields: minute, hour, day of month, month, day of week.
+                  Example: <code>0 2 * * *</code> = daily at 02:00.
+                  {schedule.data?.timezone && <> Runs on the server's clock ({schedule.data.timezone}).</>}
                 </div>
               </div>
               <div className="fg" style={{ marginBottom: 0 }}>
@@ -580,7 +629,9 @@ export function NewJobView({ onNav, editJobId }: Props) {
                   ? [['Quarantine', form.quarantine_location === 'destination' ? 'On the destination share' : 'On the tidemarq server'] as [string, React.ReactNode]]
                   : []),
                 ['FS watch',         effectiveWatch ? 'Enabled' : watchDisabled ? 'Disabled (network mount)' : 'Disabled'],
-                ['Cron schedule',    form.cron_schedule || 'None'],
+                ['Cron schedule',    cronTrimmed
+                  ? <>{cronTrimmed}{cronSettled && schedule.data?.next_runs[0] && <span className="text3"> — next run {formatRunTime(schedule.data.next_runs[0])}</span>}</>
+                  : 'None'],
                 ['Bandwidth limit',  form.bandwidth_limit_kb > 0 ? `${form.bandwidth_limit_kb} KB/s` : 'Unlimited'],
                 ['Filters',          summariseFilters(form.filters)],
                 ['Hash algorithm',   form.hash_algo === 'blake3' ? 'BLAKE3' : 'SHA-256'],

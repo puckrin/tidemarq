@@ -198,3 +198,10 @@ export interface ApiError {
   error: string
   code: string
 }
+
+// GET /api/v1/jobs/schedule-preview
+export interface SchedulePreview {
+  schedule: string     // trimmed; '' means no schedule
+  timezone: string     // the server's timezone, which the schedule runs in
+  next_runs: string[]  // RFC 3339; empty when schedule is ''
+}

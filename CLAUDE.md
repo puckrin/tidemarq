@@ -207,7 +207,7 @@ The following describes the current implemented state of the application. Use th
 ### Phase 3 — Job management ✓
 
 - Full job CRUD via API; jobs persist across restarts
-- Cron triggers using `robfig/cron/v3`; schedules survive container restarts
+- Cron triggers using `robfig/cron/v3`; schedules survive container restarts. Schedules run on the server's clock (UTC in the container). `jobs.CheckSchedule` trims them (blank = none), names the bad field in its error and rejects schedules that never run (31 February). `GET /api/v1/jobs/schedule-preview?schedule=` returns the next runs and server timezone, which the wizard uses to check the field as it is typed and block Next while it is invalid
 - Filesystem watch triggers via `fsnotify` with a 3-second debounce quiet period
 - Jobs can be paused mid-transfer via API; the engine checks for pause signals between file transfers and mid-file at chunk boundaries
 - Paused or cancelled jobs resume from a safe checkpoint on next trigger

@@ -1,7 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ToastProvider } from '../components/Toast'
 import { NewJobView } from './NewJobView'
+import { ApiError, previewSchedule } from '../api/client'
 import type { Job } from '../api/types'
 
 // The API omits `rules` when a job has no filter rules (Go omitempty), e.g.
@@ -40,7 +41,18 @@ vi.mock('../api/client', async (importOriginal) => ({
   browseDir:  vi.fn().mockResolvedValue([]),
   createJob:  vi.fn(),
   updateJob:  vi.fn(),
+  previewSchedule: vi.fn(),
 }))
+
+// Stands in for GET /jobs/schedule-preview: accepts "0 2 * * *" and blank,
+// rejects anything else the way the server does.
+vi.mocked(previewSchedule).mockImplementation(async (schedule: string) => {
+  if (schedule === '') return { schedule: '', timezone: 'UTC', next_runs: [] }
+  if (schedule === '0 2 * * *') {
+    return { schedule, timezone: 'UTC', next_runs: ['2026-12-15T02:00:00Z', '2026-12-16T02:00:00Z', '2026-12-17T02:00:00Z'] }
+  }
+  throw new ApiError('invalid_schedule', 'invalid cron schedule: the hour field "25" is not valid; use 0-23')
+})
 
 function renderEdit() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -67,5 +79,37 @@ describe('NewJobView (edit)', () => {
     next(); next() // → step 6 review
     expect(screen.getByText(/Step 6/)).toBeInTheDocument()
     expect(screen.getByText('exclude hidden')).toBeInTheDocument()
+  })
+})
+
+describe('NewJobView cron schedule', () => {
+  async function toScheduleStep() {
+    renderEdit()
+    await screen.findByDisplayValue('Film - Server Backup to Main')
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole('button', { name: /next/i }))
+    expect(screen.getByText(/Step 5/)).toBeInTheDocument()
+    return screen.getByLabelText(/cron schedule/i)
+  }
+
+  it('shows the error on the schedule step and blocks Next for a malformed schedule', async () => {
+    const input = await toScheduleStep()
+    fireEvent.change(input, { target: { value: '0 25 * * *' } })
+
+    expect(await screen.findByText(/The hour field "25" is not valid/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /next/i })).toBeDisabled()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.change(input, { target: { value: '' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: /next/i })).toBeEnabled())
+  })
+
+  it('previews the next runs and the server timezone for a valid schedule, trimming spaces', async () => {
+    const input = await toScheduleStep()
+    fireEvent.change(input, { target: { value: '  0 2 * * *  ' } })
+
+    expect(await screen.findByText(/Next runs \(your time\)/)).toBeInTheDocument()
+    expect(screen.getByText(/server's clock \(UTC\)/)).toBeInTheDocument()
+    expect(vi.mocked(previewSchedule)).toHaveBeenLastCalledWith('0 2 * * *')
+    expect(screen.getByRole('button', { name: /next/i })).toBeEnabled()
   })
 })

@@ -159,6 +159,7 @@ func (s *Server) Routes() http.Handler {
 
 			// Job management: read access for all authenticated users.
 			r.Get("/api/v1/jobs", s.handleListJobs)
+			r.Get("/api/v1/jobs/schedule-preview", s.handleSchedulePreview)
 			r.Get("/api/v1/jobs/{id}", s.handleGetJob)
 
 			// Job write access: admin and operator.

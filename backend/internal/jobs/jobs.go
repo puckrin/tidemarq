@@ -210,10 +210,10 @@ func (s *Service) Create(ctx context.Context, p CreateParams) (*db.Job, error) {
 	if p.Mode != "two-way" {
 		p.ConflictStrategy = ""
 	}
-	if p.CronSchedule != "" {
-		if _, err := cron.ParseStandard(p.CronSchedule); err != nil {
-			return nil, fmt.Errorf("invalid cron_schedule: %w", err)
-		}
+	if sched, _, err := CheckSchedule(p.CronSchedule, time.Now(), 1); err != nil {
+		return nil, err
+	} else {
+		p.CronSchedule = sched
 	}
 	if p.HashAlgo == "" {
 		p.HashAlgo = hasher.Default
@@ -302,10 +302,10 @@ func (s *Service) Update(ctx context.Context, id int64, p UpdateParams) (*db.Job
 	if p.Mode != "two-way" {
 		p.ConflictStrategy = ""
 	}
-	if p.CronSchedule != "" {
-		if _, err := cron.ParseStandard(p.CronSchedule); err != nil {
-			return nil, fmt.Errorf("invalid cron_schedule: %w", err)
-		}
+	if sched, _, err := CheckSchedule(p.CronSchedule, time.Now(), 1); err != nil {
+		return nil, err
+	} else {
+		p.CronSchedule = sched
 	}
 	if p.HashAlgo == "" {
 		p.HashAlgo = hasher.Default
