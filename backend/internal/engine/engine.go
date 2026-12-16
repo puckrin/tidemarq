@@ -23,6 +23,11 @@ import (
 	"github.com/tidemarq/tidemarq/internal/versions"
 )
 
+// ErrDestinationMissing is returned when the destination folder is gone for a
+// job that has synced before. Recreating it could write a full copy onto the
+// host disk while a drive or share is unmounted, so the run stops instead.
+var ErrDestinationMissing = errors.New("destination folder is missing — is the drive or share mounted?")
+
 // errMidFilePause is returned by syncFile when a pause fires during a file transfer.
 var errMidFilePause = errors.New("paused mid-file")
 
@@ -187,13 +192,19 @@ func New(m *manifest.Store) *Engine {
 
 // Run executes a sync job in the mode specified by cfg.Mode.
 func (e *Engine) Run(ctx context.Context, cfg Config) (*Result, error) {
+	if cfg.Mode == "two-way" && cfg.VerifyDestination {
+		return nil, ErrVerifyTwoWay
+	}
+	if cfg.Mode == "two-way" && (cfg.SourceFS != nil || cfg.DestFS != nil) {
+		return nil, errTwoWayMounts
+	}
+	if err := e.ensureDestination(ctx, cfg); err != nil {
+		return nil, err
+	}
 	switch cfg.Mode {
 	case "one-way-mirror":
 		return e.runMirror(ctx, cfg)
 	case "two-way":
-		if cfg.VerifyDestination {
-			return nil, ErrVerifyTwoWay
-		}
 		return e.runTwoWay(ctx, cfg)
 	default: // one-way-backup
 		return e.runBackup(ctx, cfg)
@@ -504,10 +515,36 @@ func (e *Engine) runMirror(ctx context.Context, cfg Config) (*Result, error) {
 // two-way: bidirectional sync with conflict detection.
 // -------------------------------------------------------------------------
 
-func (e *Engine) runTwoWay(ctx context.Context, cfg Config) (*Result, error) {
-	if cfg.SourceFS != nil || cfg.DestFS != nil {
-		return nil, fmt.Errorf("two-way sync with network mounts is not yet supported; use one-way-backup or one-way-mirror")
+var errTwoWayMounts = errors.New("two-way sync with network mounts is not yet supported; use one-way-backup or one-way-mirror")
+
+// ensureDestination makes sure the destination root exists before a run.
+// On a job's first run (no manifest entries yet) a missing destination is
+// created. Once the job has synced, a missing destination most likely means
+// an unmounted drive or share, so the run fails with ErrDestinationMissing
+// rather than writing a full copy somewhere unexpected.
+func (e *Engine) ensureDestination(ctx context.Context, cfg Config) error {
+	_, dstFS := resolveFS(cfg)
+	_, err := dstFS.Stat("")
+	if err == nil {
+		return nil
 	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("checking destination: %w", err)
+	}
+	synced, err := e.manifest.HasEntries(ctx, cfg.JobID)
+	if err != nil {
+		return fmt.Errorf("checking job history: %w", err)
+	}
+	if synced {
+		return ErrDestinationMissing
+	}
+	if err := dstFS.MkdirAll(""); err != nil {
+		return fmt.Errorf("creating destination: %w", err)
+	}
+	return nil
+}
+
+func (e *Engine) runTwoWay(ctx context.Context, cfg Config) (*Result, error) {
 
 	srcFiles, err := scanDir(ctx, cfg.SourcePath, cfg.Workers, cfg.Filters, scanReporter(cfg))
 	if err != nil {

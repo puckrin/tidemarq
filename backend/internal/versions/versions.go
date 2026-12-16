@@ -119,6 +119,7 @@ func (s *Service) GetVersion(ctx context.Context, id int64) (*db.FileVersion, er
 }
 
 // RestoreVersion copies the stored version back to the destination path.
+// The file it replaces is snapshotted first, so a restore can itself be undone.
 func (s *Service) RestoreVersion(ctx context.Context, id int64, destBasePath string) error {
 	v, err := s.GetVersion(ctx, id)
 	if err != nil {
@@ -129,7 +130,27 @@ func (s *Service) RestoreVersion(ctx context.Context, id int64, destBasePath str
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	return copyFile(v.StoredPath, destPath)
+
+	// Stage the old version next to the destination before snapshotting:
+	// the snapshot may prune the oldest versions, which could include v.
+	tmp := destPath + ".tidemarq-restore"
+	if err := copyFile(v.StoredPath, tmp); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	algo := v.HashAlgo
+	if algo == "" {
+		algo = "sha256"
+	}
+	if _, err := s.Snapshot(ctx, v.JobID, v.RelPath, destPath, algo); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("saving the current file before restoring: %w", err)
+	}
+	if err := os.Rename(tmp, destPath); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Quarantine moves the file at destPath into the job's destination-local quarantine

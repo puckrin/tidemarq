@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -144,9 +145,25 @@ func (db *DB) UpdateMount(ctx context.Context, id int64, p UpdateMountParams) (*
 	return db.GetMount(ctx, id)
 }
 
-// DeleteMount removes a mount by ID.
+// MountInUseError is returned by DeleteMount when jobs still use the mount.
+type MountInUseError struct {
+	JobNames []string
+}
+
+func (e *MountInUseError) Error() string {
+	return "mount is used by jobs: " + strings.Join(e.JobNames, ", ")
+}
+
+// DeleteMount removes a mount by ID. It refuses (with *MountInUseError) while
+// any job uses the mount as its source or destination: deleting it would
+// leave those jobs pointing at a path with no mount, which would then be read
+// as a local path. The check and the delete are one statement, so a job
+// created concurrently cannot slip between them.
 func (db *DB) DeleteMount(ctx context.Context, id int64) error {
-	res, err := db.ExecContext(ctx, `DELETE FROM mounts WHERE id = ?`, id)
+	res, err := db.ExecContext(ctx,
+		`DELETE FROM mounts WHERE id = ?
+		 AND NOT EXISTS (SELECT 1 FROM jobs WHERE source_mount_id = ? OR dest_mount_id = ?)`,
+		id, id, id)
 	if err != nil {
 		return err
 	}
@@ -154,10 +171,30 @@ func (db *DB) DeleteMount(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if n == 0 {
-		return ErrNotFound
+	if n > 0 {
+		return nil
 	}
-	return nil
+	if _, err := db.GetMount(ctx, id); err != nil {
+		return err // ErrNotFound, or a real failure
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT name FROM jobs WHERE source_mount_id = ? OR dest_mount_id = ? ORDER BY name`, id, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	inUse := &MountInUseError{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		inUse.JobNames = append(inUse.JobNames, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return inUse
 }
 
 func scanMount(row *sql.Row) (*Mount, error) {

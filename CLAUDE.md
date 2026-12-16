@@ -196,6 +196,7 @@ The following describes the current implemented state of the application. Use th
 - **Change detection without reading** (normal runs): a file is skipped when the source's size+mtime match the manifest *and* the destination copy's size+mtime match what was recorded when it was written (`manifest_entries.dest_mod_time`, migration `024`; `destUnchanged`). The recorded value is the mtime observed on the destination after writing (`observedModTime`), not the one requested, so shares that ignore or round mtime changes stay idempotent. Rows from before `024` are backfilled on their next run. A destination copy that changed is re-copied from source
 - **Verify run** (`POST /api/v1/jobs/{id}/verify`, one-way jobs only; `engine.Config.VerifyDestination`): reads and hashes both sides of every file, records hashes for matching pairs, and re-copies missing or different destination copies, logging each as an audit `verify_mismatch` event. Recorded in `job_runs` with `kind = 'verify'` and `files_mismatched` (migration `025`); verify runs never seed the ETA prior. A paused verify does not resume as a verify: Restart runs a normal sync. Only a destination that is genuinely absent (`fs.ErrNotExist`) counts as missing; any other lookup failure (a dropped connection) is a file error, not a mismatch
 - Running the same job twice with no file changes produces zero mutations (idempotency)
+- Missing destination (`engine.ensureDestination`, all modes): on a job's first run (no manifest entries) the destination folder is created; once the job has synced, a missing destination fails the run with `ErrDestinationMissing` (likely an unmounted drive or share) instead of recreating it
 - First-run adoption: a file with no manifest entry whose destination copy has the same size and mtime (to the second) is recorded rather than re-copied, so a new job pointed at an existing copy doesn't re-transfer everything. FullChecksum jobs also require the content hashes to match. Adopted entries are stored without a hash; two-way sync rebuilds it from whichever side still matches the recorded size and mtime (`withAdoptedHash`)
 - `one-way-backup` mode never removes destination files when a source file is deleted
 - Transfers respect a configured bandwidth limit (KB/s)
@@ -224,11 +225,12 @@ The following describes the current implemented state of the application. Use th
 
 - **Two-way sync**: changes propagate source→destination and destination→source (local filesystem only; network mounts fall back to one-way)
 - Conflict detection compares source hash, destination hash, and last-synced hash; a file changed on both sides since the last sync is a conflict
-- `ask-user` strategy: destination copy renamed with `.conflict.<timestamp>` suffix; source version written; no auto-resolution
+- `ask-user` strategy: neither side is touched; the conflict stays pending until resolved via the API. Manual resolution (`conflicts.Resolve` with `Safeguards`): keep-source / keep-dest snapshot the side they overwrite to version history first (a failed snapshot aborts the resolution); keep-both renames the destination copy to `.conflict.<timestamp>` and writes the source version. A `.conflict` file from older versions is quarantined on keep-source, never hard-deleted
+- Conflicts are audited: `conflict_detected` once per new conflict (`conflicts.Service.OnDetected`, wired in `main.go`), `conflict_resolved` on manual resolution
 - Auto-resolution strategies implemented: `newest-wins`, `largest-wins`, `source-wins`, `destination-wins`
 - Deleted files in mirror or two-way mode move to quarantine (`.tidemarq-quarantine/`), never permanently deleted. Mirror mode to SMB/SFTP destinations quarantines either on the share (default) or on the tidemarq server, chosen per job (see "Quarantine location")
 - Quarantine entries tracked in DB with configurable retention (default 30 days); restorable via `/api/v1/quarantine/{id}/restore`
-- Previous file versions snapshotted before each overwrite to `<data_dir>/versions/<jobID>/<relPath>/`; restorable via `/api/v1/versions/{id}/restore`
+- Previous file versions snapshotted before each overwrite to `<data_dir>/versions/<jobID>/<relPath>/` (local destinations only); restorable via `/api/v1/versions/{id}/restore`. A restore snapshots the file it replaces first (staging the old version beside it so pruning can't remove it mid-restore). Settings "versions to keep" prunes per file by `version_num`, oldest first
 
 ---
 
@@ -250,7 +252,8 @@ The following describes the current implemented state of the application. Use th
 - Named SFTP mounts: password or SSH key auth; usable as job source or destination
 - `one-way-mirror` works against SMB/SFTP destinations. The New Job wizard shows a "Quarantine location" choice when mode is mirror and the destination is a mount (migration `023_quarantine_location`)
 - Mount credentials encrypted at rest with AES-256-GCM (`internal/crypt`)
-- Audit log searchable and filterable by job, event type, and date range via `/api/v1/audit`
+- Deleting a mount that any job uses is refused: `db.DeleteMount` returns `*MountInUseError` (one statement, no race) → HTTP 409 `mount_in_use` naming the jobs
+- Audit log searchable and filterable by job, event type, and date range via `/api/v1/audit`. The Audit Log view badges entries sync / error (`job_failed`, `verify_mismatch`, `login_failed`, `login_rate_limited`) / system (logins, password and user changes, anything without a job). Export (`/api/v1/audit/export`) honours `job_id`
 - Audit log export as CSV and JSON
 - Audit log retention: configurable via `retention.audit_log_retention_days` (default 90 days); a daily sweep at midnight prunes expired entries
 

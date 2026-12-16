@@ -448,3 +448,48 @@ func TestListVersions(t *testing.T) {
 		t.Error("expected versions in descending order")
 	}
 }
+
+// TestRestoreVersion_SnapshotsCurrentFile verifies a restore is reversible: the
+// file it replaces is saved as a new version, even when the version limit is
+// 1 and that snapshot prunes the version being restored.
+func TestRestoreVersion_SnapshotsCurrentFile(t *testing.T) {
+	svc, d, jobID := newTestService(t)
+	ctx := context.Background()
+	if _, err := d.UpdateSettings(ctx, 1, 30, 90); err != nil {
+		t.Fatal(err)
+	}
+
+	destDir := t.TempDir()
+	destPath := filepath.Join(destDir, "file.txt")
+	if err := os.WriteFile(destPath, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	v, err := svc.Snapshot(ctx, jobID, "file.txt", destPath, "sha256")
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if err := os.WriteFile(destPath, []byte("current"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.RestoreVersion(ctx, v.ID, destDir); err != nil {
+		t.Fatalf("RestoreVersion: %v", err)
+	}
+	if data, _ := os.ReadFile(destPath); string(data) != "original" {
+		t.Errorf("restored content = %q, want %q", data, "original")
+	}
+
+	list, err := svc.ListVersions(ctx, jobID, "file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("versions after restore = %d, want 1", len(list))
+	}
+	if data, _ := os.ReadFile(list[0].StoredPath); string(data) != "current" {
+		t.Errorf("snapshot taken by restore holds %q, want %q", data, "current")
+	}
+	if _, err := os.Stat(destPath + ".tidemarq-restore"); !os.IsNotExist(err) {
+		t.Errorf("staging file left behind")
+	}
+}

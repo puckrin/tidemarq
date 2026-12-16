@@ -82,6 +82,11 @@ func (s *Store) Delete(ctx context.Context, jobID int64, relPath string) error {
 	return s.db.DeleteManifestEntry(ctx, jobID, relPath)
 }
 
+// HasEntries reports whether jobID has synced at least one file.
+func (s *Store) HasEntries(ctx context.Context, jobID int64) (bool, error) {
+	return s.db.HasManifestEntries(ctx, jobID)
+}
+
 // List returns all manifest entries for jobID ordered by path.
 func (s *Store) List(ctx context.Context, jobID int64) ([]*Entry, error) {
 	dbEntries, err := s.db.ListManifestEntries(ctx, jobID)

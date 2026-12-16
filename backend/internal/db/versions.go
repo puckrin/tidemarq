@@ -73,7 +73,7 @@ func (db *DB) ListRecentVersionsByJob(ctx context.Context, jobID int64, limit in
 	}
 	rows, err := db.QueryContext(ctx,
 		`SELECT id, job_id, rel_path, version_num, stored_path, sha256, hash_algo, size_bytes, mod_time, created_at
-		 FROM file_versions WHERE job_id = ? ORDER BY created_at DESC LIMIT ?`,
+		 FROM file_versions WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
 		jobID, limit,
 	)
 	if err != nil {

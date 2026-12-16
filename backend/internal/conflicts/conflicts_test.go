@@ -277,7 +277,7 @@ func TestResolve_KeepSource_CopiesSourceToDest(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-source", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-source", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-source: %v", err)
 	}
 
@@ -330,7 +330,7 @@ func TestResolve_KeepDest_CopiesDestToSource(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-dest", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-dest", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-dest: %v", err)
 	}
 
@@ -386,7 +386,7 @@ func TestResolve_KeepBoth_CreatesConflictFileAtResolutionTime(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-both", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-both", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-both: %v", err)
 	}
 
@@ -440,7 +440,7 @@ func TestResolve_KeepSource_MissingSourceFile(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-source", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-source", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-source with missing source: %v", err)
 	}
 
@@ -480,7 +480,7 @@ func TestResolve_KeepDest_MissingDestFile(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-dest", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-dest", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-dest with missing dest: %v", err)
 	}
 
@@ -512,7 +512,7 @@ func TestResolve_KeepBoth_MissingBothFiles(t *testing.T) {
 		t.Fatalf("Record: %v", err)
 	}
 
-	if err := svc.Resolve(context.Background(), c.ID, "keep-both", srcPath, destPath); err != nil {
+	if err := svc.Resolve(context.Background(), c.ID, "keep-both", srcPath, destPath, conflicts.Safeguards{}); err != nil {
 		t.Fatalf("Resolve keep-both with missing files: %v", err)
 	}
 

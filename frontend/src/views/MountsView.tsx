@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { HardDrive, Plus, Trash2, Pencil, Check, X } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { listMounts, createMount, updateMount, deleteMount, testMount } from '../api/client'
+import { listMounts, createMount, updateMount, deleteMount, testMount, ApiError } from '../api/client'
 import { Button } from '../components/Button'
 import { Card } from '../components/Card'
 import { Modal } from '../components/Modal'
@@ -158,7 +158,12 @@ export function MountsView() {
       toast('Mount deleted.', 'ok')
       setDelTarget(null)
     },
-    onError: () => toast('Failed to delete mount.', 'err'),
+    onError: (err) => {
+      toast(err instanceof ApiError && err.code === 'mount_in_use'
+        ? `Can't delete this mount. ${err.message}`
+        : 'Failed to delete mount.', 'err')
+      setDelTarget(null)
+    },
   })
 
   const handleTest = async (m: Mount) => {

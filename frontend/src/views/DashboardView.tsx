@@ -223,7 +223,7 @@ export function DashboardView({ onNav }: Props) {
                 <tr key={j.id} onClick={() => onNav('job-detail', j.id)}>
                   <td className="fw5">{j.name}</td>
                   <td><ModePill mode={j.mode} /></td>
-                  <td><StatusBadge status={j.status} /></td>
+                  <td><StatusBadge status={j.status} neverRun={j.last_run_at == null} /></td>
                   <td className="td-muted">{fmtDate(j.last_run_at)}</td>
                   <td className="td-muted">{j.cron_schedule || (j.watch_enabled ? 'On change' : 'Manual')}</td>
                 </tr>

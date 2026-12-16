@@ -434,3 +434,34 @@ func writeFile(t *testing.T, dir, name, content string) error {
 func removeFile(dir, name string) error {
 	return os.Remove(filepath.Join(dir, name))
 }
+
+// The export honours job_id, as the Audit Log view sends it.
+func TestAuditLog_Export_FiltersByJob(t *testing.T) {
+	ts, token, _, _ := newAuditTestServer(t) // logging in writes a login_success entry
+
+	count := func(query string) int {
+		t.Helper()
+		resp := doRequest(t, ts, http.MethodGet, "/api/v1/audit/export?format=json"+query, &token, nil)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("export%s: status %d", query, resp.StatusCode)
+		}
+		var entries []map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return len(entries)
+	}
+	if n := count(""); n == 0 {
+		t.Fatal("unfiltered export is empty; want the login entry")
+	}
+	if n := count("&job_id=999"); n != 0 {
+		t.Errorf("export for a job with no entries returned %d entries, want 0", n)
+	}
+
+	resp := doRequest(t, ts, http.MethodGet, "/api/v1/audit/export?format=json&job_id=abc", &token, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("invalid job_id: status %d, want 400", resp.StatusCode)
+	}
+}

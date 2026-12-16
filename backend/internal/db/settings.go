@@ -64,7 +64,7 @@ func (db *DB) PruneFileVersions(ctx context.Context, jobID int64, relPath string
 	rows, err := db.DB.QueryContext(ctx,
 		`SELECT id, stored_path FROM file_versions
 		 WHERE job_id = ? AND rel_path = ?
-		 ORDER BY created_at DESC
+		 ORDER BY version_num DESC, id DESC
 		 LIMIT -1 OFFSET ?`,
 		jobID, relPath, keepCount)
 	if err != nil {

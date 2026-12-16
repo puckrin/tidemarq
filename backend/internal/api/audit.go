@@ -80,6 +80,14 @@ func (s *Server) handleExportAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f := db.AuditFilter{Limit: 100_000}
+	if v := r.URL.Query().Get("job_id"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid job_id", "bad_request")
+			return
+		}
+		f.JobID = &id
+	}
 
 	switch format {
 	case "csv":

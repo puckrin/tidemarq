@@ -16,22 +16,25 @@ function fmtTime(d: Date) {
   })
 }
 
-function eventType(event: string): 'sync' | 'error' | 'info' {
-  if (event === 'job_failed') return 'error'
-  if (event === 'conflict_detected') return 'info'
-  return 'sync'
+type EntryType = 'sync' | 'error' | 'system'
+
+const ERROR_EVENTS = new Set(['job_failed', 'verify_mismatch', 'login_failed', 'login_rate_limited'])
+const SYSTEM_EVENTS = new Set(['login_success', 'password_changed', 'user_created', 'user_updated', 'user_deleted'])
+
+function eventType(e: Pick<AuditEntry, 'event' | 'job_id'>): EntryType {
+  if (ERROR_EVENTS.has(e.event)) return 'error'
+  if (SYSTEM_EVENTS.has(e.event)) return 'system'
+  return e.job_id != null ? 'sync' : 'system'
 }
 
-function typeCls(t: 'sync' | 'error' | 'info') {
-  if (t === 'error') return 'lt-error'
-  if (t === 'info')  return 'lt-system'
+function typeCls(t: EntryType) {
+  if (t === 'error')  return 'lt-error'
+  if (t === 'system') return 'lt-system'
   return 'lt-sync'
 }
 
-function typeLabel(t: 'sync' | 'error' | 'info') {
-  if (t === 'error') return 'error'
-  if (t === 'info')  return 'system'
-  return 'sync'
+function typeLabel(t: EntryType) {
+  return t
 }
 
 interface DisplayEntry {
@@ -39,7 +42,7 @@ interface DisplayEntry {
   ts: Date
   jobId?: number
   jobName: string
-  type: 'sync' | 'error' | 'info'
+  type: EntryType
   message: string
   detail?: string
 }
@@ -49,8 +52,8 @@ function dbToDisplay(e: AuditEntry): DisplayEntry {
     id:      `db-${e.id}`,
     ts:      new Date(e.created_at),
     jobId:   e.job_id,
-    jobName: e.job_name || `Job #${e.job_id}`,
-    type:    eventType(e.event),
+    jobName: e.job_id != null ? (e.job_name || `Job #${e.job_id}`) : (e.actor || 'System'),
+    type:    eventType(e),
     message: e.message,
     detail:  e.detail || undefined,
   }
@@ -58,7 +61,7 @@ function dbToDisplay(e: AuditEntry): DisplayEntry {
 
 export function AuditView({ onNav }: Props) {
   const [filterJobId, setFilterJobId] = useState<number | undefined>()
-  const [filterType,  setFilterType]  = useState<'all' | 'sync' | 'error' | 'info'>('all')
+  const [filterType,  setFilterType]  = useState<'all' | EntryType>('all')
 
   const { data: jobs = [] } = useQuery({ queryKey: ['jobs'], queryFn: listJobs })
 
@@ -70,7 +73,7 @@ export function AuditView({ onNav }: Props) {
   })
 
   const allEntries: DisplayEntry[] = dbEntries
-    .filter(e => filterType === 'all' || eventType(e.event) === filterType)
+    .filter(e => filterType === 'all' || eventType(e) === filterType)
     .map(dbToDisplay)
     .sort((a, b) => b.ts.getTime() - a.ts.getTime())
     .slice(0, 500)
@@ -106,7 +109,7 @@ export function AuditView({ onNav }: Props) {
         </select>
 
         <div className="pills" style={{ marginBottom: 0 }}>
-          {(['all', 'sync', 'error', 'info'] as const).map(f => (
+          {(['all', 'sync', 'error', 'system'] as const).map(f => (
             <button
               key={f}
               className={`pill${filterType === f ? ' on' : ''}`}

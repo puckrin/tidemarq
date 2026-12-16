@@ -1,7 +1,11 @@
 import { Badge } from './Badge'
 import type { Job } from '../api/types'
 
-export function StatusBadge({ status }: { status: Job['status'] }) {
+/** neverRun: the job has no completed run yet, so "idle" must not read as "Synced". */
+export function StatusBadge({ status, neverRun = false }: { status: Job['status']; neverRun?: boolean }) {
+  if (status === 'idle' && neverRun) {
+    return <Badge variant="disabled">Never run</Badge>
+  }
   const variantMap: Record<Job['status'], 'running' | 'synced' | 'pending' | 'error' | 'disabled'> = {
     running: 'running', idle: 'synced', paused: 'pending', error: 'error', disabled: 'disabled',
   }

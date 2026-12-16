@@ -69,7 +69,26 @@ func Detect(syncedHash string, src, dest FileState) (isConflict, srcChanged, des
 
 // Service manages conflict records in the database.
 type Service struct {
-	db *db.DB
+	db         *db.DB
+	onDetected func(ctx context.Context, c *db.Conflict)
+}
+
+// OnDetected registers fn to be called once for each newly detected conflict
+// (not again on later runs while it stays pending). Used for audit logging.
+func (s *Service) OnDetected(fn func(ctx context.Context, c *db.Conflict)) {
+	s.onDetected = fn
+}
+
+// Safeguards lets the caller keep copies of files Resolve is about to
+// overwrite or remove, so a manual resolution can always be undone.
+type Safeguards struct {
+	// Snapshot saves the current content of absPath (e.g. to version history)
+	// before it is overwritten. A missing file is not an error. If it returns
+	// an error, Resolve stops before changing anything.
+	Snapshot func(absPath string) error
+	// Quarantine soft-deletes absPath. When nil, files Resolve would otherwise
+	// remove are left in place: a file is never hard-deleted.
+	Quarantine func(absPath string) error
 }
 
 // New creates a new conflict Service.
@@ -81,7 +100,7 @@ func New(database *db.DB) *Service {
 // conflictPath is the path of the .conflict.<ts> file created by AutoResolve for ask-user
 // conflicts; pass empty string if no such file was created.
 func (s *Service) Record(ctx context.Context, jobID int64, relPath, strategy, conflictPath string, src, dest FileState) (*db.Conflict, error) {
-	return s.db.CreateConflict(ctx, db.CreateConflictParams{
+	c, created, err := s.db.RecordConflict(ctx, db.CreateConflictParams{
 		JobID:           jobID,
 		RelPath:         relPath,
 		SrcContentHash:  src.ContentHash,
@@ -95,6 +114,10 @@ func (s *Service) Record(ctx context.Context, jobID int64, relPath, strategy, co
 		Strategy:        strategy,
 		ConflictPath:    conflictPath,
 	})
+	if err == nil && created && s.onDetected != nil {
+		s.onDetected(ctx, c)
+	}
+	return c, err
 }
 
 // Get retrieves a conflict by ID.
@@ -119,7 +142,17 @@ func (s *Service) ClearResolved(ctx context.Context, jobID int64) error {
 
 // Resolve marks a conflict as resolved and applies the chosen action to the filesystem.
 // action must be one of: "keep-source", "keep-dest", "keep-both".
-func (s *Service) Resolve(ctx context.Context, id int64, action, srcPath, destPath string) error {
+// sg is used to keep a copy of every file the action overwrites or removes.
+func (s *Service) Resolve(ctx context.Context, id int64, action, srcPath, destPath string, sg Safeguards) error {
+	snapshot := func(p string) error {
+		if sg.Snapshot == nil {
+			return nil
+		}
+		if err := sg.Snapshot(p); err != nil {
+			return fmt.Errorf("saving a copy of %s before overwriting it: %w", filepath.Base(p), err)
+		}
+		return nil
+	}
 	c, err := s.db.GetConflict(ctx, id)
 	if errors.Is(err, db.ErrNotFound) {
 		return ErrNotFound
@@ -135,20 +168,30 @@ func (s *Service) Resolve(ctx context.Context, id int64, action, srcPath, destPa
 	case "keep-source":
 		// Copy source → dest only if source exists on disk.
 		if _, statErr := os.Stat(srcPath); statErr == nil {
+			if err := snapshot(destPath); err != nil {
+				return err
+			}
 			if err := copyFile(srcPath, destPath); err != nil {
 				return fmt.Errorf("keep-source copy: %w", err)
 			}
 		}
-		// Clean up any .conflict.<ts> file that was preserved from an older
-		// conflict detection run.
-		if c.ConflictPath != nil && *c.ConflictPath != "" {
-			_ = os.Remove(*c.ConflictPath)
+		// A .conflict.<ts> file preserved by an older detection run is no
+		// longer needed, but it goes to quarantine rather than being deleted.
+		if c.ConflictPath != nil && *c.ConflictPath != "" && sg.Quarantine != nil {
+			if _, statErr := os.Stat(*c.ConflictPath); statErr == nil {
+				if err := sg.Quarantine(*c.ConflictPath); err != nil {
+					return fmt.Errorf("quarantining %s: %w", filepath.Base(*c.ConflictPath), err)
+				}
+			}
 		}
 
 	case "keep-dest":
 		if c.ConflictPath != nil && *c.ConflictPath != "" {
 			// Legacy path: AutoResolve had already moved dest to conflict_path
 			// and placed the source copy at dest.  Undo that.
+			if err := snapshot(destPath); err != nil {
+				return err
+			}
 			if err := os.Remove(destPath); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("keep-dest remove source copy: %w", err)
 			}
@@ -159,6 +202,9 @@ func (s *Service) Resolve(ctx context.Context, id int64, action, srcPath, destPa
 			// Normal path: dest still holds the original destination content.
 			// Copy dest → src so both sides become consistent, if dest exists.
 			if _, statErr := os.Stat(destPath); statErr == nil {
+				if err := snapshot(srcPath); err != nil {
+					return err
+				}
 				if err := copyFile(destPath, srcPath); err != nil {
 					return fmt.Errorf("keep-dest copy to source: %w", err)
 				}

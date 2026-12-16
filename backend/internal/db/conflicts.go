@@ -49,6 +49,13 @@ type CreateConflictParams struct {
 // returned unchanged — this keeps repeated sync runs idempotent while a conflict
 // is awaiting resolution.
 func (db *DB) CreateConflict(ctx context.Context, p CreateConflictParams) (*Conflict, error) {
+	c, _, err := db.RecordConflict(ctx, p)
+	return c, err
+}
+
+// RecordConflict is CreateConflict that also reports whether a new record was
+// inserted (false when a pending conflict for the same job and path existed).
+func (db *DB) RecordConflict(ctx context.Context, p CreateConflictParams) (*Conflict, bool, error) {
 	existing := db.QueryRowContext(ctx,
 		`SELECT id, job_id, rel_path, src_sha256, dest_sha256, src_hash_algo, dest_hash_algo,
 		        src_mod_time, dest_mod_time, src_size, dest_size,
@@ -57,7 +64,7 @@ func (db *DB) CreateConflict(ctx context.Context, p CreateConflictParams) (*Conf
 		p.JobID, p.RelPath,
 	)
 	if c, err := scanConflict(existing); err == nil {
-		return c, nil
+		return c, false, nil
 	}
 
 	var conflictPath *string
@@ -73,13 +80,14 @@ func (db *DB) CreateConflict(ctx context.Context, p CreateConflictParams) (*Conf
 		p.SrcModTime, p.DestModTime, p.SrcSize, p.DestSize, p.Strategy, conflictPath,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return db.GetConflict(ctx, id)
+	c, err := db.GetConflict(ctx, id)
+	return c, err == nil, err
 }
 
 // GetConflict retrieves a conflict by ID.

@@ -71,6 +71,16 @@ func (db *DB) DeleteManifestEntry(ctx context.Context, jobID int64, relPath stri
 	return err
 }
 
+// HasManifestEntries reports whether jobID has any manifest entries, i.e.
+// whether the job has synced at least one file.
+func (db *DB) HasManifestEntries(ctx context.Context, jobID int64) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM manifest_entries WHERE job_id = ?)`, jobID,
+	).Scan(&exists)
+	return exists, err
+}
+
 // ListManifestEntries returns all manifest entries for jobID ordered by path.
 func (db *DB) ListManifestEntries(ctx context.Context, jobID int64) ([]*ManifestEntry, error) {
 	rows, err := db.QueryContext(ctx,
