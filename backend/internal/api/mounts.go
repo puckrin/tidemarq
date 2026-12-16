@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/tidemarq/tidemarq/internal/db"
 	"github.com/tidemarq/tidemarq/internal/mounts"
 )
 
@@ -94,8 +96,13 @@ func (s *Server) handleDeleteMount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var inUse *db.MountInUseError
 	if err := s.mountsSvc.Delete(r.Context(), id); errors.Is(err, mounts.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "mount not found", "not_found")
+		return
+	} else if errors.As(err, &inUse) {
+		writeError(w, http.StatusConflict,
+			"Used by "+strings.Join(inUse.JobNames, ", ")+". Edit or delete those jobs first.", "mount_in_use")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete mount", "internal_error")

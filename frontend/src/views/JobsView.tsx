@@ -110,7 +110,7 @@ export function JobsView({ onNav }: Props) {
                   </td>
                   <td><ModePill mode={j.mode} /></td>
                   <td className="td-muted fs12">{triggerLabel(j)}</td>
-                  <td><StatusBadge status={j.status} /></td>
+                  <td><StatusBadge status={j.status} neverRun={j.last_run_at == null} /></td>
                   <td className="td-muted">{fmtDate(j.last_run_at)}</td>
                   <td>
                     <div className="row-acts" onClick={e => e.stopPropagation()}>

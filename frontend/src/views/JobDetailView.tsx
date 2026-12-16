@@ -152,7 +152,7 @@ export function JobDetailView({ jobId, onNav }: Props) {
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>{job.name}</div>
           <div className="flex gap12 fs12 text2" style={{ flexWrap: 'wrap' }}>
-            <StatusBadge status={job.status} />
+            <StatusBadge status={job.status} neverRun={job.last_run_at == null} />
             <ModePill mode={job.mode} />
             {job.watch_enabled && <span>FS watch</span>}
             {job.cron_schedule && <span>{job.cron_schedule}</span>}

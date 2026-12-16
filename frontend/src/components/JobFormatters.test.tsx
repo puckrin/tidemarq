@@ -17,6 +17,17 @@ describe('StatusBadge', () => {
       expect(screen.getByText(label)).toBeInTheDocument()
     })
   })
+
+  it('renders "Never run" for an idle job that has never run', () => {
+    render(<StatusBadge status="idle" neverRun />)
+    expect(screen.getByText('Never run')).toBeInTheDocument()
+    expect(screen.queryByText('Synced')).not.toBeInTheDocument()
+  })
+
+  it('ignores neverRun while a first run is in progress', () => {
+    render(<StatusBadge status="running" neverRun />)
+    expect(screen.getByText('Running')).toBeInTheDocument()
+  })
 })
 
 describe('ModePill', () => {

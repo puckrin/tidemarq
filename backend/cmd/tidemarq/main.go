@@ -84,6 +84,17 @@ func run(configPath string) error {
 	mountsSvc := mounts.New(database, cfg.Credentials.AESSecret)
 	versionsSvc.ConfigureMounts(mountsSvc, filepath.Join(dataDir, "quarantine"))
 	auditSvc := audit.New(database)
+	conflictsSvc.OnDetected(func(ctx context.Context, c *db.Conflict) {
+		name := ""
+		if j, err := database.GetJobByID(ctx, c.JobID); err == nil {
+			name = j.Name
+		}
+		msg := "Conflict detected — waiting for you to resolve it"
+		if c.Strategy != "ask-user" {
+			msg = "Conflict detected — resolved automatically (" + c.Strategy + ")"
+		}
+		auditSvc.LogJob(ctx, c.JobID, name, "system", "conflict_detected", msg, c.RelPath)
+	})
 	jobsSvc := jobs.New(database, syncEngine, hub, watcher, versionsSvc, conflictsSvc, mountsSvc, auditSvc)
 
 	if err := jobsSvc.Start(context.Background()); err != nil {

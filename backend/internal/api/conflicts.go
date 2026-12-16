@@ -90,7 +90,32 @@ func (s *Server) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.conflictsSvc.Resolve(r.Context(), id, req.Action, filepath.Join(job.SourcePath, c.RelPath), filepath.Join(job.DestinationPath, c.RelPath)); err != nil {
+	ctx := r.Context()
+	algo := job.HashAlgo
+	if algo == "" {
+		algo = "sha256"
+	}
+	sg := conflicts.Safeguards{
+		Snapshot: func(absPath string) error {
+			if s.versionsSvc == nil {
+				return nil
+			}
+			_, err := s.versionsSvc.Snapshot(ctx, job.ID, c.RelPath, absPath, algo)
+			return err
+		},
+	}
+	if s.versionsSvc != nil {
+		sg.Quarantine = func(absPath string) error {
+			rel, err := filepath.Rel(job.DestinationPath, absPath)
+			if err != nil {
+				return err
+			}
+			_, err = s.versionsSvc.Quarantine(ctx, job.ID, filepath.ToSlash(rel), absPath, job.DestinationPath, algo)
+			return err
+		}
+	}
+
+	if err := s.conflictsSvc.Resolve(ctx, id, req.Action, filepath.Join(job.SourcePath, c.RelPath), filepath.Join(job.DestinationPath, c.RelPath), sg); err != nil {
 		if errors.Is(err, conflicts.ErrAlreadyResolved) {
 			writeError(w, http.StatusConflict, "conflict is already resolved", "conflict")
 			return
@@ -100,8 +125,18 @@ func (s *Server) handleResolveConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.auditSvc != nil {
+		s.auditSvc.LogJob(ctx, job.ID, job.Name, actorFromRequest(r), "conflict_resolved",
+			"Conflict resolved: "+resolutionLabel[req.Action], c.RelPath)
+	}
 	s.hub.Broadcast(ws.Event{JobID: c.JobID, Event: "conflict_resolved"})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+var resolutionLabel = map[string]string{
+	"keep-source": "kept the source version",
+	"keep-dest":   "kept the destination version",
+	"keep-both":   "kept both versions",
 }
 
 // handleClearResolvedConflicts handles POST /api/v1/conflicts/clear-resolved.

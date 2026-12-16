@@ -103,7 +103,7 @@ export function ConflictsView({ onNav }: Props) {
                 {job?.name ?? `Job #${jobId}`}
               </span>
               {job && <ModePill mode={job.mode} />}
-              {job && <StatusBadge status={job.status} />}
+              {job && <StatusBadge status={job.status} neverRun={job.last_run_at == null} />}
               {pending.length > 0 && (
                 <Badge variant="pending">{pending.length} pending</Badge>
               )}
